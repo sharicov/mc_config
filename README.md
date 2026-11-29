@@ -6,6 +6,10 @@ A Bash setup script that configures Midnight Commander for game launching and RO
 
 Running `mc_config.sh`:
 
+```bash
+curl -fsSL https://raw.githubusercontent.com/sharicov/mc_config/main/mc_config.sh | bash
+```
+
 - Installs required packages with `pacman`, including:
   - `mc` (Midnight Commander)
   - `retroarch` and the `libretro` core package group
