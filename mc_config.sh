@@ -1,18 +1,37 @@
 #!/bin/bash
-set -euo pipefail
+# No "set -e": one failing step must not skip the rest
 
-# ---------- Packages ----------
-# "libretro" is a pacman group containing all the cores
-sudo pacman -S --needed --noconfirm libretro retroarch umu-launcher mangohud gamescope mc vulkan-tools
+MC_CONF="$HOME/.config/mc"
+MC_DATA="$HOME/.local/share/mc"
+mkdir -p "$MC_CONF" "$MC_DATA" "$HOME/bin" "$HOME/.cache"
 
-MC_DIR="$HOME/.config/mc"
-mkdir -p "$MC_DIR" "$HOME/bin"
+# ---------- umu-run wrapper ----------
+echo "[1/5] Creating umu-run wrapper"
+cat > "$HOME/bin/umu-run-wrapper" << 'UMU_WRAPPER_END'
+#!/bin/bash
+LOG="$HOME/.cache/umu-run-wrapper.log"
+exec >>"$LOG" 2>&1
+echo "=== $(date) : $*"
 
-# ---------- Midnight Commander: skin + no shadows ----------
-MC_INI="$MC_DIR/ini"
+# mc escapes spaces etc. with backslashes; strip them
+CLEAN_PATH=$(echo "$1" | sed 's/\\//g')
+CLEAN_PATH=$(realpath "$CLEAN_PATH")
+
+export PROTONPATH=GE-Proton
+export PRESSURE_VESSEL_FILESYSTEMS_RW=/mnt
+cd "$(dirname "$CLEAN_PATH")" || exit 1
+
+exec mangohud umu-run "$CLEAN_PATH"
+UMU_WRAPPER_END
+chmod +x "$HOME/bin/umu-run-wrapper"
+
+# ---------- mc: skin + shadows ----------
+echo "[2/5] mc skin and shadows"
+MC_INI="$MC_CONF/ini"
 [ -f "$MC_INI" ] || printf '[Midnight-Commander]\n' > "$MC_INI"
+grep -q '^\[Midnight-Commander\]' "$MC_INI" || sed -i '1i [Midnight-Commander]' "$MC_INI"
 
-set_mc_opt() {  # set_mc_opt key value
+set_mc_opt() {
     if grep -q "^$1=" "$MC_INI"; then
         sed -i "s|^$1=.*|$1=$2|" "$MC_INI"
     else
@@ -21,49 +40,63 @@ set_mc_opt() {  # set_mc_opt key value
 }
 set_mc_opt skin yadt256-defbg
 set_mc_opt shadows false
+ls /usr/share/mc/skins/ 2>/dev/null | grep -q '^yadt256-defbg' \
+    || echo "WARNING: skin yadt256-defbg not found, check: ls /usr/share/mc/skins/ | grep yadt"
 
-# ---------- Midnight Commander: directory hotlist ----------
-HOTLIST="$MC_DIR/hotlist"
-touch "$HOTLIST"
-grep -q 'URL "/mnt"' "$HOTLIST" || echo 'ENTRY "/mnt" URL "/mnt"' >> "$HOTLIST"
-grep -q "URL \"$HOME\"" "$HOTLIST" || echo "ENTRY \"~\" URL \"$HOME\"" >> "$HOTLIST"
+# ---------- mc: hotlist ----------
+echo "[3/5] mc hotlist"
+for HOTLIST in "$MC_DATA/hotlist" "$MC_CONF/hotlist"; do
+    touch "$HOTLIST"
+    grep -q 'URL "/mnt"' "$HOTLIST" || echo 'ENTRY "/mnt" URL "/mnt"' >> "$HOTLIST"
+    grep -qF "URL \"$HOME\"" "$HOTLIST" || echo "ENTRY \"~\" URL \"$HOME\"" >> "$HOTLIST"
+done
 
-# ---------- umu-run wrapper ----------
-cat > "$HOME/bin/umu-run-wrapper" << 'EOF'
-#!/bin/bash
-# mc escapes spaces etc. with backslashes; strip them
-CLEAN_PATH=$(echo "$1" | sed 's/\\//g')
+# ---------- mc: extension file (add only what's missing) ----------
+echo "[4/5] mc extension file"
+MC_EXT="$MC_CONF/mc.ext.ini"
+[ -f "$MC_EXT" ] || printf '[mc.ext.ini]\nVersion=4.0\n' > "$MC_EXT"
 
-PROTONPATH=GE-Proton mangohud umu-run "$CLEAN_PATH"
-EOF
-chmod +x "$HOME/bin/umu-run-wrapper"
+# add_ext <section-name> <.ext> <open-command>
+add_ext() {
+    local name="$1" ext="$2" open="$3" esc block tmp
+    esc="${ext//./\\.}"
+    if grep -qF "[$name]" "$MC_EXT" \
+       || grep -qE  "^Shell=$esc[[:space:]]*$" "$MC_EXT" \
+       || grep -qiE "^ShellIgnoreCase=$esc[[:space:]]*$" "$MC_EXT"; then
+        echo "  skip $ext (already present)"
+        return
+    fi
+    block=$(printf '\n[%s]\nShell=%s\nOpen=%s\n' "$name" "$ext" "$open")
+    if grep -q '^\[Default\]' "$MC_EXT"; then
+        # entries after [Default] would never match, so insert before it
+        tmp=$(mktemp)
+        awk -v blk="$block" '/^\[Default\]/ && !done { print blk; print ""; done=1 } { print }' "$MC_EXT" > "$tmp"
+        mv "$tmp" "$MC_EXT"
+    else
+        printf '%s\n' "$block" >> "$MC_EXT"
+    fi
+    echo "  added $ext"
+}
 
-# ---------- Midnight Commander: extension file ----------
-MC_EXT="$MC_DIR/mc.ext.ini"
-if [ ! -f "$MC_EXT" ] || ! grep -q '^\[exe\]' "$MC_EXT"; then
-    [ -f "$MC_EXT" ] || printf '[mc.ext.ini]\nVersion=4.0\n\n' > "$MC_EXT"
-    cat >> "$MC_EXT" << 'EOF'
+add_ext exe-games   .exe  '(gamescope -W 3840 -H 2160 -f -- ~/bin/umu-run-wrapper %f &)'
+add_ext exe-upper   .EXE  '(gamescope -W 3840 -H 2160 -f -- ~/bin/umu-run-wrapper %f &)'
+add_ext pce-retro   .pce  'retroarch -L /usr/lib/libretro/mednafen_pce_libretro.so %f &'
+add_ext cdi-retro   .cdi  'retroarch -L /usr/lib/libretro/flycast_libretro.so %f &'
+add_ext html-firefox .html 'firefox %f &'
+add_ext htm-firefox  .htm  'firefox %f &'
+MC_EXT_END
 
-# Windows games: gamescope forced to 4K (change -W/-H for other resolutions)
-[exe]
-Shell=.exe
-Open=(gamescope -W 3840 -H 2160 -f -- $HOME/bin/umu-run-wrapper %f &)
-
-# PC Engine ROMs
-[pce]
-Shell=.pce
-Open=retroarch -L /usr/lib/libretro/mednafen_pce_libretro.so %f &
-
-# Dreamcast ROMs
-[cdi]
-Shell=.cdi
-Open=retroarch -L /usr/lib/libretro/flycast_libretro.so %p &
-EOF
+# keep the user's other sections, drop old copies of ours and the test entry
+if [ -f "$MC_EXT" ]; then
+    awk '
+        /^\[/ { skip = ($0 == "[mc.ext.ini]" || $0 == "[exe]" || $0 == "[exe-upper]" || $0 == "[pce]" || $0 == "[cdi]" || $0 == "[xyz]") }
+        !skip { print }
+    ' "$MC_EXT" >> "$TMP"
 fi
+mv "$TMP" "$MC_EXT"
 
-# ---------- Midnight Commander: user menu (VirusTotal) ----------
-MC_MENU="$MC_DIR/menu"
-# Start from the system menu so the default entries aren't lost
+# ---------- mc: user menu (VirusTotal + fallback launcher) ----------
+MC_MENU="$MC_CONF/menu"
 if [ ! -f "$MC_MENU" ]; then
     for f in /etc/mc/mc.menu /usr/share/mc/mc.menu; do
         [ -f "$f" ] && cp "$f" "$MC_MENU" && break
@@ -73,3 +106,22 @@ fi
 if ! grep -q 'virustotal.com' "$MC_MENU"; then
     printf '\nV       Open current file on VirusTotal\n\txdg-open "https://www.virustotal.com/gui/file/$(sha256sum %%f | cut -d" " -f1)" &\n' >> "$MC_MENU"
 fi
+if ! grep -q 'umu-run-wrapper' "$MC_MENU"; then
+    printf '\nW       Run .exe with gamescope + umu\n\tgamescope -W 3840 -H 2160 -f -- ~/bin/umu-run-wrapper %%f &\n' >> "$MC_MENU"
+fi
+
+# ---------- Packages (last, non-fatal) ----------
+echo "[5/5] Installing packages"
+sudo pacman -S --needed --noconfirm libretro retroarch umu-launcher mangohud gamescope mc vulkan-tools \
+    || echo "WARNING: pacman failed, check the package names"
+
+# ---------- Verify ----------
+echo
+echo "---- Check ----"
+[ -x "$HOME/bin/umu-run-wrapper" ] && echo "OK wrapper" || echo "MISSING wrapper"
+grep -q '^\[exe\]' "$MC_EXT" && echo "OK mc.ext.ini [exe]" || echo "MISSING [exe]"
+command -v umu-run >/dev/null && echo "OK umu-run" || echo "MISSING umu-run"
+command -v gamescope >/dev/null && echo "OK gamescope" || echo "MISSING gamescope"
+command -v mangohud >/dev/null && echo "OK mangohud" || echo "MISSING mangohud"
+echo "mc version: $(mc --version | head -n1)"
+echo "Done. Fully quit mc (F10) and start it again."
