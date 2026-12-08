@@ -17,6 +17,7 @@ curl -fsSL https://raw.githubusercontent.com/sharicov/mc_config/main/mc_config.s
   - `mangohud`
   - `gamescope`
   - `vulkan-tools`
+  - `unrar` (for browsing `.rar` archives)
 - Configures the Midnight Commander skin as `yadt256-defbg` and disables shadows.
 - Adds `/mnt` and the current user's home directory to the Midnight Commander directory hotlist.
 - Creates `~/bin/umu-run-wrapper`, a helper that:
@@ -27,6 +28,7 @@ curl -fsSL https://raw.githubusercontent.com/sharicov/mc_config/main/mc_config.s
   - `.exe` files open through Gamescope in forced 4K (`3840x2160`) and `umu-run-wrapper`.
   - `.pce` PC Engine ROMs open with the RetroArch Mednafen PCE core.
   - `.cdi` Dreamcast ROMs open with the RetroArch Flycast core.
+  - `.rar` archives (any letter case) open as a virtual folder through mc's `urar` handler, with the archive viewer on F3.
 - Adds a Midnight Commander user-menu entry that opens the current file on VirusTotal using its SHA-256 hash.
 
 ## Requirements
@@ -100,7 +102,7 @@ The `libretro` package group is installed by the script, but individual core pac
 
 - Package installation uses `--needed --noconfirm`.
 - Existing Midnight Commander settings are preserved and updated in place where possible.
-- The script does not replace an existing `[exe]` section in `mc.ext.ini`.
+- Extension entries are only added when that extension is not already handled in `mc.ext.ini`; existing entries are never replaced.
 - Existing VirusTotal menu entries are not duplicated.
 - The menu copy step starts with `/etc/mc/mc.menu` or `/usr/share/mc/mc.menu` when an existing user menu is not available.
 

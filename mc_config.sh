@@ -56,9 +56,9 @@ echo "[4/5] mc extension file"
 MC_EXT="$MC_CONF/mc.ext.ini"
 [ -f "$MC_EXT" ] || printf '[mc.ext.ini]\nVersion=4.0\n' > "$MC_EXT"
 
-# add_ext <section-name> <.ext> <open-command>
+# add_ext <section-name> <.ext> <open-command> [view-command]
 add_ext() {
-    local name="$1" ext="$2" open="$3" esc block tmp
+    local name="$1" ext="$2" open="$3" view="${4:-}" esc block tmp
     esc="${ext//./\\.}"
     if grep -qF "[$name]" "$MC_EXT" \
        || grep -qE  "^Shell=$esc[[:space:]]*$" "$MC_EXT" \
@@ -66,7 +66,8 @@ add_ext() {
         echo "  skip $ext (already present)"
         return
     fi
-    block=$(printf '\n[%s]\nShell=%s\nOpen=%s\n' "$name" "$ext" "$open")
+    block=$(printf '\n[%s]\n%s=%s\nOpen=%s\n' "$name" "${SHELL_KEY:-Shell}" "$ext" "$open")
+    [ -n "$view" ] && block+=$(printf '\nView=%s' "$view")
     if grep -q '^\[Default\]' "$MC_EXT"; then
         # entries after [Default] would never match, so insert before it
         tmp=$(mktemp)
@@ -84,16 +85,7 @@ add_ext pce-retro   .pce  'retroarch -L /usr/lib/libretro/mednafen_pce_libretro.
 add_ext cdi-retro   .cdi  'retroarch -L /usr/lib/libretro/flycast_libretro.so %f &'
 add_ext html-firefox .html 'firefox %f &'
 add_ext htm-firefox  .htm  'firefox %f &'
-MC_EXT_END
-
-# keep the user's other sections, drop old copies of ours and the test entry
-if [ -f "$MC_EXT" ]; then
-    awk '
-        /^\[/ { skip = ($0 == "[mc.ext.ini]" || $0 == "[exe]" || $0 == "[exe-upper]" || $0 == "[pce]" || $0 == "[cdi]" || $0 == "[xyz]") }
-        !skip { print }
-    ' "$MC_EXT" >> "$TMP"
-fi
-mv "$TMP" "$MC_EXT"
+SHELL_KEY=ShellIgnoreCase add_ext rar-archive .rar  '%cd %p/urar://' '%view{ascii} /usr/lib/mc/ext.d/archive.sh view rar'
 
 # ---------- mc: user menu (VirusTotal + fallback launcher) ----------
 MC_MENU="$MC_CONF/menu"
@@ -112,7 +104,7 @@ fi
 
 # ---------- Packages (last, non-fatal) ----------
 echo "[5/5] Installing packages"
-sudo pacman -S --needed --noconfirm libretro retroarch umu-launcher mangohud gamescope mc vulkan-tools \
+sudo pacman -S --needed --noconfirm libretro retroarch umu-launcher mangohud gamescope mc vulkan-tools unrar \
     || echo "WARNING: pacman failed, check the package names"
 
 # ---------- Verify ----------
