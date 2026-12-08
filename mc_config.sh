@@ -56,17 +56,19 @@ echo "[4/5] mc extension file"
 MC_EXT="$MC_CONF/mc.ext.ini"
 [ -f "$MC_EXT" ] || printf '[mc.ext.ini]\nVersion=4.0\n' > "$MC_EXT"
 
-# add_ext <section-name> <.ext> <open-command> [view-command]
+# add_ext <section-name> <.ext> <open-command> [view-command] [nocase]
+# Adds a section only if the extension isn't already handled (by section name or Shell= line)
 add_ext() {
-    local name="$1" ext="$2" open="$3" view="${4:-}" esc block tmp
+    local name="$1" ext="$2" open="$3" view="${4:-}" nocase="${5:-}" esc block tmp
     esc="${ext//./\\.}"
     if grep -qF "[$name]" "$MC_EXT" \
-       || grep -qE  "^Shell=$esc[[:space:]]*$" "$MC_EXT" \
-       || grep -qiE "^ShellIgnoreCase=$esc[[:space:]]*$" "$MC_EXT"; then
+       || grep -qiE "^Shell=$esc[[:space:]]*$" "$MC_EXT"; then
         echo "  skip $ext (already present)"
         return
     fi
-    block=$(printf '\n[%s]\n%s=%s\nOpen=%s\n' "$name" "${SHELL_KEY:-Shell}" "$ext" "$open")
+    block=$(printf '\n[%s]\nShell=%s' "$name" "$ext")
+    [ -n "$nocase" ] && block+=$(printf '\nShellIgnoreCase=true')
+    block+=$(printf '\nOpen=%s' "$open")
     [ -n "$view" ] && block+=$(printf '\nView=%s' "$view")
     if grep -q '^\[Default\]' "$MC_EXT"; then
         # entries after [Default] would never match, so insert before it
@@ -79,13 +81,18 @@ add_ext() {
     echo "  added $ext"
 }
 
-add_ext exe-games   .exe  '(gamescope -W 3840 -H 2160 -f -- ~/bin/umu-run-wrapper %f &)'
-add_ext exe-upper   .EXE  '(gamescope -W 3840 -H 2160 -f -- ~/bin/umu-run-wrapper %f &)'
-add_ext pce-retro   .pce  'retroarch -L /usr/lib/libretro/mednafen_pce_libretro.so %f &'
-add_ext cdi-retro   .cdi  'retroarch -L /usr/lib/libretro/flycast_libretro.so %f &'
-add_ext html-firefox .html 'firefox %f &'
-add_ext htm-firefox  .htm  'firefox %f &'
-SHELL_KEY=ShellIgnoreCase add_ext rar-archive .rar  '%cd %p/urar://' '%view{ascii} /usr/lib/mc/ext.d/archive.sh view rar'
+# Windows games
+add_ext exe         .exe  '(gamescope -W 3840 -H 2160 -f -- ~/bin/umu-run-wrapper %f &)' '' nocase
+# ROMs
+add_ext pce         .pce  'retroarch -L /usr/lib/libretro/mednafen_pce_libretro.so %f &'
+add_ext cdi         .cdi  'retroarch -L /usr/lib/libretro/flycast_libretro.so %f &'
+# HTML in Firefox
+add_ext html-firefox .html 'firefox %f &' '' nocase
+add_ext htm-firefox  .htm  'firefox %f &' '' nocase
+# Archives (browse as folders, F3 lists contents)
+add_ext 7zip        .7z   '%cd %p/u7z://'  '%view{ascii} /usr/lib/mc/ext.d/archive.sh view 7z'  nocase
+add_ext zip         .zip  '%cd %p/uzip://' '%view{ascii} /usr/lib/mc/ext.d/archive.sh view zip' nocase
+add_ext rar         .rar  '%cd %p/u7z://'  '%view{ascii} /usr/lib/mc/ext.d/archive.sh view rar' nocase
 
 # ---------- mc: user menu (VirusTotal + fallback launcher) ----------
 MC_MENU="$MC_CONF/menu"
@@ -104,7 +111,7 @@ fi
 
 # ---------- Packages (last, non-fatal) ----------
 echo "[5/5] Installing packages"
-sudo pacman -S --needed --noconfirm libretro retroarch umu-launcher mangohud gamescope mc vulkan-tools unrar \
+sudo pacman -S --needed --noconfirm libretro retroarch umu-launcher mangohud gamescope mc vulkan-tools firefox 7zip unzip \
     || echo "WARNING: pacman failed, check the package names"
 
 # ---------- Verify ----------

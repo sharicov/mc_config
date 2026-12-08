@@ -17,7 +17,7 @@ curl -fsSL https://raw.githubusercontent.com/sharicov/mc_config/main/mc_config.s
   - `mangohud`
   - `gamescope`
   - `vulkan-tools`
-  - `unrar` (for browsing `.rar` archives)
+  - `firefox`, `7zip`, `unzip` (HTML viewing and browsing archives)
 - Configures the Midnight Commander skin as `yadt256-defbg` and disables shadows.
 - Adds `/mnt` and the current user's home directory to the Midnight Commander directory hotlist.
 - Creates `~/bin/umu-run-wrapper`, a helper that:
@@ -28,7 +28,8 @@ curl -fsSL https://raw.githubusercontent.com/sharicov/mc_config/main/mc_config.s
   - `.exe` files open through Gamescope in forced 4K (`3840x2160`) and `umu-run-wrapper`.
   - `.pce` PC Engine ROMs open with the RetroArch Mednafen PCE core.
   - `.cdi` Dreamcast ROMs open with the RetroArch Flycast core.
-  - `.rar` archives (any letter case) open as a virtual folder through mc's `urar` handler, with the archive viewer on F3.
+  - `.html` / `.htm` files open in Firefox.
+  - `.7z`, `.zip` and `.rar` archives (any letter case) open as virtual folders, with the archive viewer on F3. `.rar` is handled through `7z`.
 - Adds a Midnight Commander user-menu entry that opens the current file on VirusTotal using its SHA-256 hash.
 
 ## Requirements
