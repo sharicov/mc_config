@@ -94,6 +94,34 @@ add_ext 7zip        .7z   '%cd %p/u7z://'  '%view{ascii} /usr/lib/mc/ext.d/archi
 add_ext zip         .zip  '%cd %p/uzip://' '%view{ascii} /usr/lib/mc/ext.d/archive.sh view zip' nocase
 add_ext rar         .rar  '%cd %p/u7z://'  '%view{ascii} /usr/lib/mc/ext.d/archive.sh view rar' nocase
 
+# add_group <group> "<ext ext ...>" <open-command> [view-command]
+# one case-insensitive entry per extension; existing handlers are skipped
+add_group() {
+    local group="$1" list="$2" open="$3" view="${4:-}" e
+    for e in $list; do
+        add_ext "$group-${e//./_}" ".$e" "$open" "$view" nocase
+    done
+}
+
+# Tar archives (browse as folders)
+add_group tar "tar tar.gz tgz tar.bz2 tbz2 tar.xz txz tar.zst tzst" '%cd %p/utar://'
+# Disc images and packages
+add_group iso "iso" '%cd %p/iso9660://'
+add_group deb "deb" '%cd %p/deb://'
+
+# Documents: PDF, e-books, Office, OpenDocument
+add_group pdf    "pdf djvu epub cbz"                       'xdg-open %f &'
+add_group office "doc docx xls xlsx ppt pptx odt ods odp rtf csv" 'xdg-open %f &'
+
+# Images, video, audio, torrents
+add_group image  "jpg jpeg png gif webp bmp svg tif tiff avif heic" 'xdg-open %f &'
+add_group video  "mkv mp4 avi webm mov wmv flv m4v mpg mpeg"        'xdg-open %f &'
+add_group audio  "mp3 flac ogg opus wav m4a aac wma"                'xdg-open %f &'
+add_group torrent "torrent" 'xdg-open %f &'
+
+# Windows .url / Linux .desktop-style internet shortcuts: open the URL in the default browser
+add_ext url .url 'xdg-open "$(grep -m1 -i "^URL=" %f | cut -d= -f2- | tr -d "\r")" &' '' nocase
+
 # ---------- mc: user menu (VirusTotal + fallback launcher) ----------
 MC_MENU="$MC_CONF/menu"
 if [ ! -f "$MC_MENU" ]; then
@@ -111,7 +139,7 @@ fi
 
 # ---------- Packages (last, non-fatal) ----------
 echo "[5/5] Installing packages"
-sudo pacman -S --needed --noconfirm libretro retroarch umu-launcher mangohud gamescope mc vulkan-tools firefox 7zip unzip \
+sudo pacman -S --needed --noconfirm libretro retroarch umu-launcher mangohud gamescope mc vulkan-tools firefox 7zip unzip xdg-utils xz zstd bzip2 \
     || echo "WARNING: pacman failed, check the package names"
 
 # ---------- Verify ----------

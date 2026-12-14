@@ -17,7 +17,7 @@ curl -fsSL https://raw.githubusercontent.com/sharicov/mc_config/main/mc_config.s
   - `mangohud`
   - `gamescope`
   - `vulkan-tools`
-  - `firefox`, `7zip`, `unzip` (HTML viewing and browsing archives)
+  - `firefox`, `7zip`, `unzip`, `xz`, `zstd`, `bzip2`, `xdg-utils` (HTML, archives and default-app opening)
 - Configures the Midnight Commander skin as `yadt256-defbg` and disables shadows.
 - Adds `/mnt` and the current user's home directory to the Midnight Commander directory hotlist.
 - Creates `~/bin/umu-run-wrapper`, a helper that:
@@ -30,6 +30,10 @@ curl -fsSL https://raw.githubusercontent.com/sharicov/mc_config/main/mc_config.s
   - `.cdi` Dreamcast ROMs open with the RetroArch Flycast core.
   - `.html` / `.htm` files open in Firefox.
   - `.7z`, `.zip` and `.rar` archives (any letter case) open as virtual folders, with the archive viewer on F3. `.rar` is handled through `7z`.
+  - Tar archives (`.tar`, `.tar.gz`/`.tgz`, `.tar.bz2`, `.tar.xz`, `.tar.zst`), `.iso` and `.deb` open as virtual folders.
+  - PDF, e-books, Office/OpenDocument files, images, video, audio and `.torrent` files open with your default app via `xdg-open`.
+  - `.url` shortcut files open their link in the default browser.
+  - All matching is case-insensitive. Install the apps you want as defaults (for example LibreOffice, a PDF reader, mpv); the script does not pick them for you.
 - Adds a Midnight Commander user-menu entry that opens the current file on VirusTotal using its SHA-256 hash.
 
 ## Requirements
