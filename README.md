@@ -41,6 +41,7 @@ curl -fsSL https://raw.githubusercontent.com/sharicov/mc_config/main/mc_config.s
   - **V**: open the current file on VirusTotal using its SHA-256 hash
   - **W**: run the current `.exe` with Gamescope + umu
   - **M**: mount the current disk image **read-write**
+  - **D**: unmount the selected disk image
   - **U**: unmount all disk images
 
 ## Requirements
@@ -95,8 +96,15 @@ To use a different resolution or window mode, edit the `[exe]` section of `~/.co
 ```ini
 [exe]
 Shell=.exe
-Open=(gamescope -W 3840 -H 2160 -f -- $HOME/bin/umu-run-wrapper %f &)
+Open=setsid -f gamescope -W 3840 -H 2160 -f -- ~/bin/umu-run-wrapper %f >>~/.cache/gamescope.log 2>&1 </dev/null
 ```
+
+`setsid -f` starts the game fully detached from mc, so Gamescope and umu messages don't cover the mc panels, and the game keeps running even if you quit mc. Messages are written to log files instead:
+
+- `~/.cache/gamescope.log`: Gamescope output
+- `~/.cache/umu-run-wrapper.log`: umu / Proton output (check here if a game doesn't start)
+
+Re-running the script upgrades an `[exe]` entry and **W** menu entry from older versions to this form, keeping your resolution options.
 
 Examples:
 
@@ -110,7 +118,7 @@ Keep a game install packed as a single `.vhdx` file (for example one made with t
 1. In mc, select the `.vhdx` and press **Enter**. Enter your `sudo` password if asked.
 2. The image is mounted **read-only** at `/mnt/vhdx/<image name>`. Jump there with the hotlist (`Ctrl+\`).
 3. Press **Enter** on the game's `.exe` to start it as usual.
-4. When you're done, close the game, then press **Enter** on the `.vhdx` again and answer **y** to unmount. You can also use **F2 → U** to unmount everything.
+4. When you're done, close the game, then press **Enter** on the `.vhdx` again and answer **y** to unmount. You can also select the `.vhdx` and use **F2 → D**, or use **F2 → U** to unmount everything.
 
 Read-only is the safe default. Proton keeps saves and settings in the prefix (`compatdata`), not in the game folder, and with a read-only mount there's never data waiting to be written to the image. If a game or mod really needs to write to its own folder, use **F2 → M** to mount it read-write.
 

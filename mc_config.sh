@@ -165,7 +165,13 @@ mount_image() {
     local ro_flag=(); [[ "$mode" == ro ]] && ro_flag=(--read-only)
     local img_opts="driver=$fmt,file.driver=file,file.filename=$(optesc "$FILE"),file.locking=off"
 
-    sudo modprobe nbd max_part=16 || die "Could not load the nbd kernel module."
+    if ! sudo modprobe nbd max_part=16; then
+        if [[ ! -d "/lib/modules/$(uname -r)" ]]; then
+            die "The running kernel ($(uname -r)) was updated and its modules were removed.
+       Reboot to start the new kernel, then try again."
+        fi
+        die "Could not load the nbd kernel module (is nbd enabled in your kernel?)."
+    fi
 
     # Find a free /dev/nbdX
     for i in /sys/block/nbd*; do
@@ -326,7 +332,15 @@ add_ext() {
 }
 
 # Windows games
-add_ext exe         .exe  '(gamescope -W 3840 -H 2160 -f -- ~/bin/umu-run-wrapper %f &)' '' nocase
+# setsid -f: detached from mc's terminal, so output doesn't cover the panels
+# (it goes to ~/.cache/gamescope.log) and the game keeps running if mc is closed
+add_ext exe         .exe  'setsid -f gamescope -W 3840 -H 2160 -f -- ~/bin/umu-run-wrapper %f >>~/.cache/gamescope.log 2>&1 </dev/null' '' nocase
+
+# Upgrade an [exe] entry from older versions of this script (keeps your gamescope options)
+if grep -q 'umu-run-wrapper' "$MC_EXT" && ! grep -q 'setsid -f gamescope' "$MC_EXT"; then
+    sed -i -E '/^\[exe\]/,/^\[/{/umu-run-wrapper/{/setsid/!s#^Open=\((.*) &\)[[:space:]]*$#Open=setsid -f \1 >>~/.cache/gamescope.log 2>\&1 </dev/null#}}' "$MC_EXT"
+    grep -q 'setsid -f gamescope' "$MC_EXT" && echo "  updated .exe launcher (output no longer covers mc)"
+fi
 # Virtual disks: Enter mounts read-only at /mnt/vhdx/<name>; Enter again offers to unmount
 add_ext vhdx        .vhdx '~/bin/vhdx-mount %f' '' nocase
 add_ext vhd         .vhd  '~/bin/vhdx-mount %f' '' nocase
@@ -381,12 +395,21 @@ if ! grep -q 'virustotal.com' "$MC_MENU"; then
     printf '\nV       Open current file on VirusTotal\n\txdg-open "https://www.virustotal.com/gui/file/$(sha256sum %%f | cut -d" " -f1)" &\n' >> "$MC_MENU"
 fi
 if ! grep -q 'umu-run-wrapper' "$MC_MENU"; then
-    printf '\nW       Run .exe with gamescope + umu\n\tgamescope -W 3840 -H 2160 -f -- ~/bin/umu-run-wrapper %%f &\n' >> "$MC_MENU"
+    printf '\nW       Run .exe with gamescope + umu\n\tsetsid -f gamescope -W 3840 -H 2160 -f -- ~/bin/umu-run-wrapper %%f >>~/.cache/gamescope.log 2>&1 </dev/null\n' >> "$MC_MENU"
 fi
-if ! grep -q 'vhdx-mount' "$MC_MENU"; then
-    printf '\nM       Mount disk image read-write (.vhdx/.vhd)\n\t~/bin/vhdx-mount --rw %%f\n' >> "$MC_MENU"
-    printf '\nU       Unmount all disk images\n\t~/bin/vhdx-mount -u --all; read -rsn1 -p "Press any key..."\n' >> "$MC_MENU"
-fi
+# Upgrade the W entry from older versions (keeps your gamescope options)
+sed -i -E '/umu-run-wrapper/{/setsid/!s#^([[:space:]]+)(gamescope .*umu-run-wrapper %f)[[:space:]]*&[[:space:]]*$#\1setsid -f \2 >>~/.cache/gamescope.log 2>\&1 </dev/null#}' "$MC_MENU"
+# Disk images: each entry is checked separately, so re-running adds only what's missing
+add_menu() {   # <marker> <hotkey + title> <command>
+    grep -qF -- "$1" "$MC_MENU" && return
+    printf '\n%s\n\t%s\n' "$2" "$3" >> "$MC_MENU"
+}
+add_menu 'vhdx-mount --rw' \
+    'M       Mount disk image read-write (.vhdx/.vhd)' '~/bin/vhdx-mount --rw %f'
+add_menu 'vhdx-mount -u %f' \
+    'D       Unmount (detach) this disk image' '~/bin/vhdx-mount -u %f'
+add_menu 'vhdx-mount -u --all' \
+    'U       Unmount all disk images' '~/bin/vhdx-mount -u --all; read -rsn1 -p "Press any key..."'
 
 # ---------- Packages (last, non-fatal) ----------
 echo "[6/6] Installing packages"
