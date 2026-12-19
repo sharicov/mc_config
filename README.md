@@ -1,188 +1,179 @@
-# mc_config
+# VHDX from Folder
 
-A Bash setup script that configures Midnight Commander for game launching, ROM browsing and running games from **VHDX disk images**, including images stored on a NAS, on Arch-based Linux systems.
+Pack a folder into an NTFS‑formatted **VHDX** virtual disk, sized automatically to fit its contents. This is handy for storing game installs or other large folders as a single file that mounts in Windows with a double‑click.
 
-## What it does
+There are two scripts that do the same job:
 
-Running `mc_config.sh`:
+| Script | Runs on | Builds the disk with |
+|---|---|---|
+| `VhdxFromFolder_v.2.ps1` | Windows (PowerShell, admin) | `diskpart` + `robocopy` |
+| `vhdx_from_folder.sh` | Linux / **Unraid** / Arch (root or `sudo`) | `qemu-img`, `sfdisk`, `mkntfs`, `ntfs-3g` + `rsync` |
+
+Both produce the same result: a VHDX with an MBR partition table, one primary NTFS partition (4 KB clusters), and your folder copied inside.
+
+---
+
+## How the size is calculated
+
+Both scripts use the same formula, so the disk is only as big as it needs to be:
+
+1. **Size on disk**: every file is rounded up to the 4 KB NTFS cluster size.
+2. **NTFS metadata**: about 2 KB per file and folder (MFT record and index).
+3. **Safety margin**: `ExtraPercent` on top (default **3 %**).
+4. **Headroom**: plus `ExtraMB` for the NTFS journal and other metadata (default **128 MB**).
+5. Rounded up to whole MB, with a minimum of 64 MB.
+
+By default the VHDX is **dynamic** (expandable), so the file only takes up as much space as the data in it. Use the fixed option if you want it preallocated.
+
+---
+
+## Windows: `VhdxFromFolder_v.2.ps1`
+
+### Requirements
+- Windows 10/11 with PowerShell 5.1 or later
+- **Run as administrator.** Creating and mounting a VHDX needs elevation.
+
+### First-time setup
+Windows blocks PowerShell scripts by default. Allow local scripts once for your user, from an admin PowerShell window:
+
+```powershell
+Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned
+Unblock-File -Path .\VhdxFromFolder_v.2.ps1   # if downloaded from the internet
+```
+
+Or run it once without changing any policy:
+
+```powershell
+powershell.exe -ExecutionPolicy Bypass -File .\VhdxFromFolder_v.2.ps1 "D:\Some Folder"
+```
+
+> An elevated window starts in `C:\Windows\System32`, so `cd` to the script's folder first or use full paths.
+
+### Usage
+
+```powershell
+.\VhdxFromFolder_v.2.ps1 -SourceFolder "D:\Games\Graveyard Keeper 2" -VhdxPath "E:\Graveyard.Keeper.2.vhdx" -DriveLetter V
+.\VhdxFromFolder_v.2.ps1 "D:\Games\Graveyard Keeper 2" -ContentsOnly -Detach
+```
+
+### Parameters
+
+| Parameter | Description | Default |
+|---|---|---|
+| `-SourceFolder` | Folder to package (positional, required) | – |
+| `-VhdxPath` | Full path of the VHDX to create | `<parent of source>\<FolderName>.vhdx` |
+| `-Label` | NTFS volume label (max 32 chars) | folder name |
+| `-DriveLetter` | Drive letter to assign, e.g. `V` | first free letter |
+| `-Fixed` | Create a preallocated (fixed) VHDX; much slower | dynamic |
+| `-ExtraPercent` | Safety margin in percent (0–100) | `3` |
+| `-ExtraMB` | Extra headroom in MB | `128` |
+| `-ContentsOnly` | Copy the folder's *contents* to the VHDX root instead of the folder itself | off |
+| `-Detach` | Eject the VHDX after copying | stays mounted |
+
+### Notes
+- Copies with `robocopy /E /COPY:DAT /DCOPY:DAT /XJ /MT:16`. Junction points are skipped.
+- Robocopy exit codes 8 and above are treated as errors (e.g. the disk was too small).
+- To mount later, double‑click the `.vhdx` in File Explorer. To unmount, right‑click the drive and choose **Eject**.
+
+---
+
+## Linux / Unraid: `vhdx_from_folder.sh`
+
+### Requirements
+- **root** (Unraid's SSH and console sessions run as root)
+- `bash`, `find`, `awk`, `sfdisk`, `losetup`, `qemu-img`, `mkntfs`, plus `ntfs-3g` **or** the `ntfs3` kernel driver, and `rsync` (falls back to `cp`)
+
+Stock Unraid includes all of these. On Arch Linux: `sudo pacman -S qemu-img ntfs-3g rsync`.
+
+On a desktop, run it with `sudo`. The finished `.vhdx` and its `.log` are handed back to your user, so they aren't left owned by root.
+
+### Usage
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/sharicov/mc_config/main/mc_config.sh | bash
+bash vhdx_from_folder.sh "/mnt/user/Games/Graveyard Keeper 2" -o "/mnt/cache/vhdx/Graveyard.Keeper.2.vhdx"
+bash vhdx_from_folder.sh "/mnt/user/Games/Graveyard Keeper 2" --contents-only -l "Graveyard Keeper 2"
 ```
 
-- Installs required packages with `pacman`, including:
-  - `mc` (Midnight Commander)
-  - `retroarch` and the `libretro` core package group
-  - `umu-launcher`
-  - `mangohud`
-  - `gamescope`
-  - `vulkan-tools`
-  - `firefox`, `7zip`, `unzip`, `xz`, `zstd`, `bzip2`, `xdg-utils` (HTML, archives and default-app opening)
-  - `qemu-img` (provides `qemu-nbd`), `ntfs-3g` and `psmisc` (mounting VHDX/VHD images)
-- Installs `dragon-drop` from the AUR when `yay` or `paru` is available (otherwise it tells you to install it)
-- Configures the Midnight Commander skin as `yadt256-defbg` and disables shadows.
-- Adds `/mnt`, `/mnt/vhdx` (mounted disk images) and the current user's home directory to the Midnight Commander directory hotlist.
-- Creates `~/bin/umu-run-wrapper`, a helper that:
-  - Removes backslashes Midnight Commander uses to escape spaces and other characters.
-  - Runs the selected executable with GE-Proton through `umu-run`.
-  - Displays MangoHud while the game is running.
-- Creates `~/bin/vhdx-mount`, a helper that mounts `.vhdx` / `.vhd` disk images (see [Disk images](#disk-images-vhdx--vhd)).
-- Adds custom Midnight Commander executable associations:
-  - `.exe` files open through Gamescope in forced 4K (`3840x2160`) and `umu-run-wrapper`.
-  - `.vhdx` / `.vhd` disk images are mounted with `vhdx-mount` (pressing Enter again offers to unmount).
-  - `.pce` PC Engine ROMs open with the RetroArch Mednafen PCE core.
-  - `.cdi` Dreamcast ROMs open with the RetroArch Flycast core.
-  - `.html` / `.htm` files open in Firefox.
-  - `.7z`, `.zip` and `.rar` archives (any letter case) open as virtual folders, with the archive viewer on F3. `.rar` is handled through `7z`.
-  - Tar archives (`.tar`, `.tar.gz`/`.tgz`, `.tar.bz2`, `.tar.xz`, `.tar.zst`), `.iso` and `.deb` open as virtual folders.
-  - PDF, e-books, Office/OpenDocument files, images, video, audio and `.torrent` files open with your default app via `xdg-open`.
-  - `.url` shortcut files open their link in the default browser.
-  - All matching is case-insensitive. Install the apps you want as defaults (for example LibreOffice, a PDF reader, mpv); the script does not pick them for you.
-- Adds Midnight Commander user-menu entries (F2):
-  - **V**: open the current file on VirusTotal using its SHA-256 hash
-  - **W**: run the current `.exe` with Gamescope + umu
-  - **M**: mount the current disk image **read-write**
-  - **D**: unmount the selected disk image
-  - **U**: unmount all disk images
-  - **G**: drag the selected files into a browser (see [Uploading files from mc](#uploading-files-from-mc))
+> **Quote paths that contain spaces or brackets**, and leave a space before each option. If you write `"My Folder"-o out.vhdx` without the space, the `-o` becomes part of the folder name.
 
-## Requirements
+### Options
 
-- Arch Linux or an Arch-based distribution using `pacman`
-- `sudo` access
-- A working internet connection
-- An AMD, Intel, or NVIDIA graphics environment supported by Gamescope and Vulkan
-- GE-Proton available to `umu-run`
-
-## Installation and usage
-
-Clone the repository and run the script:
-
-```bash
-git clone https://github.com/sharicov/mc_config.git
-cd mc_config
-chmod +x mc_config.sh
-./mc_config.sh
-```
-
-The script will use `sudo` to install the packages it needs. Start or restart Midnight Commander after setup:
-
-```bash
-mc
-```
-
-## Generated configuration
-
-The script writes configuration to these locations:
-
-| Path | Purpose |
-| --- | --- |
-| `~/.config/mc/ini` | Midnight Commander skin and shadow settings |
-| `~/.config/mc/hotlist` | Directory shortcuts |
-| `~/.config/mc/mc.ext.ini` | File associations |
-| `~/.config/mc/menu` | User menu entries |
-| `~/bin/umu-run-wrapper` | Windows executable launcher wrapper |
-| `~/bin/vhdx-mount` | VHDX/VHD mount helper |
-| `~/.cache/vhdx-mount/` | Records of which images are mounted where |
-
-## Customizing the 4K launcher
-
-The `.exe` Gamescope command uses:
-
-```text
--W 3840 -H 2160 -f
-```
-
-To use a different resolution or window mode, edit the `[exe]` section of `~/.config/mc/mc.ext.ini`:
-
-```ini
-[exe]
-Shell=.exe
-Open=setsid -f gamescope -W 3840 -H 2160 -f -- ~/bin/umu-run-wrapper %f >>~/.cache/gamescope.log 2>&1 </dev/null
-```
-
-`setsid -f` starts the game fully detached from mc, so Gamescope and umu messages don't cover the mc panels, and the game keeps running even if you quit mc. Messages are written to log files instead:
-
-- `~/.cache/gamescope.log`: Gamescope output
-- `~/.cache/umu-run-wrapper.log`: umu / Proton output (check here if a game doesn't start)
-
-Re-running the script upgrades an `[exe]` entry and **W** menu entry from older versions to this form, keeping your resolution options.
-
-Examples:
-
-- `-W 1920 -H 1080` for 1080p
-- Remove `-f` for windowed mode
-
-## Disk images (VHDX / VHD)
-
-Keep a game install packed as a single `.vhdx` file (for example one made with the VhdxFromFolder scripts) and run it straight from mc.
-
-1. In mc, select the `.vhdx` and press **Enter**. Enter your `sudo` password if asked.
-2. The image is mounted **read-only** at `/mnt/vhdx/<image name>`. Jump there with the hotlist (`Ctrl+\`).
-3. Press **Enter** on the game's `.exe` to start it as usual.
-4. When you're done, close the game, then press **Enter** on the `.vhdx` again and answer **y** to unmount. You can also select the `.vhdx` and use **F2 → D**, or use **F2 → U** to unmount everything.
-
-Read-only is the safe default. Proton keeps saves and settings in the prefix (`compatdata`), not in the game folder, and with a read-only mount there's never data waiting to be written to the image. If a game or mod really needs to write to its own folder, use **F2 → M** to mount it read-write.
-
-### Images on a NAS (NFS, CIFS/SMB)
-
-Images on network shares work too, as long as the share is **mounted in the system** (for example `/mnt/nas` via NFS or CIFS, or a GNOME/KDE share under `/run/user/…/gvfs`):
-
-- File locking is turned off, since many network shares don't support it.
-- If root can't read the file (NFS `root_squash`, gvfs/FUSE shares), the image is opened as your own user, and root only attaches the block device. Nothing needs to change on the NAS.
-
-> Don't open the image through mc's built-in network browsing (`smb://`, `sh://`, `sftp://` panels). For those, mc copies the whole file to a temporary folder first.
-
-A wired connection is recommended. The game reads its files over the network, so loading times depend on your NAS and link speed.
-
-### Command line
-
-```bash
-vhdx-mount "Game.vhdx"           # mount read-only (or offer to unmount if mounted)
-vhdx-mount --rw "Game.vhdx"      # mount read-write
-vhdx-mount -u "Game.vhdx"        # unmount
-vhdx-mount -u --all              # unmount everything mounted with vhdx-mount
-vhdx-mount -l                    # list mounted images
-```
+| Option | Description | Default |
+|---|---|---|
+| `SOURCE_FOLDER` | Folder to package (required) | – |
+| `-o`, `--output PATH` | VHDX to create | `<parent of source>/<FolderName>.vhdx` |
+| `-l`, `--label LABEL` | NTFS volume label (max 32 chars, longer names are cut) | folder name |
+| `--fixed` | Create a preallocated (fixed) VHDX | dynamic |
+| `--extra-percent N` | Safety margin in percent (0–100) | `3` |
+| `--extra-mb N` | Extra headroom in MB | `128` |
+| `--contents-only` | Copy the folder's *contents* to the VHDX root | off |
+| `-b`, `--background` | Keep running after you close SSH; output goes to `<name>.log` next to the VHDX | asked at startup |
+| `-f`, `--foreground` | Stay attached to the terminal, without asking | asked at startup |
+| `--method M` | `auto`, `convert` or `nbd` (see below) | `auto` |
+| `--temp-dir DIR` | Where the temporary raw image goes | same folder as the output |
+| `--ntfs-driver D` | `auto`, `ntfs-3g` or `ntfs3` (kernel driver, usually faster) | `auto` (prefers ntfs-3g) |
+| `-h`, `--help` | Show help | – |
 
 ### How it works
+1. Creates a **sparse raw image**, then writes an MBR partition table and one NTFS partition (starting at 1 MiB, the same layout `diskpart` makes).
+2. Formats the partition with `mkntfs`, mounts it through a loop device, and copies the folder with `rsync`.
+3. Unmounts, showing a live status line while the remaining data is written (MB left, speed, ETA), and converts the image to `.vhdx` with `qemu-img convert`. The conversion has its own status line:
+   ```
+   Converting:  28.06%  12.7 / 45.1 GB  143.2 MB/s  ETA 00:03:51  elapsed 00:01:30
+   ```
 
-`qemu-nbd` exposes the image as a block device (`/dev/nbdX`), and the NTFS partition on it is mounted with the kernel `ntfs3` driver (falling back to `ntfs-3g`), owned by your user. Games run inside umu's container, which can see `/mnt` because the wrapper sets `PRESSURE_VESSEL_FILESYSTEMS_RW=/mnt`. That's why images are mounted under `/mnt/vhdx`.
+**Free space:** the temporary raw image needs about as much free space as the data. If the temp image and the VHDX are on the same drive, you need roughly **2× the folder size** free while the script runs. If there isn't enough room, the script stops before doing anything. Use `--temp-dir` to put the temporary image on another drive.
 
-### Safety notes
+### Running in the background (survives closing SSH)
 
-- **Always unmount before disconnecting**, which `vhdx-mount -u` does for you. Never `kill` a `qemu-nbd` process, and never pull the plug on an image mounted read-write. Interrupting it can leave the kernel's nbd device hung until the next reboot.
-- If unmounting says the image is *still in use*, close the game, and any terminal or mc panel that's inside `/mnt/vhdx/...`, then try again.
-- To skip the password prompt, you can allow passwordless `sudo` for `qemu-nbd`, `mount`, `umount`, `losetup`, `modprobe` and `ntfs-3g` in a sudoers drop-in. That's optional and up to you.
+```bash
+bash vhdx_from_folder.sh "/mnt/user/Games/Some Game" -o "/mnt/cache/vhdx/Some Game.vhdx" --background
+```
 
-## Uploading files from mc
+Without `-b` or `-f`, the script asks at startup:
 
-Web upload pages (GitHub, Seafile, cloud drives, …) expect you to drag files in from a file manager. mc runs in a terminal, so it uses [dragon-drop](https://github.com/mwh/dragon) for this:
+```
+Run in the background, so it keeps going if SSH disconnects? [Y/n] (Yes in 10s)
+```
 
-1. Tag the files in mc with **Insert** (or just put the cursor on one file).
-2. Press **F2 → G**. A small dragon-drop window appears with the files.
-3. Drag from that window onto the upload area in your browser. The window closes after the drop.
+Press **n** to stay in the foreground, or press Enter or just wait for background mode. If there's no terminal (for example the User Scripts plugin), it runs in the foreground without asking.
 
-All tagged files are dragged together, as one drop. dragon-drop works on both X11 and Wayland. It's an AUR package: the script installs it automatically if you use `yay` or `paru`; otherwise run e.g. `yay -S dragon-drop` yourself.
+The script checks everything first, then detaches and prints its PID and log file:
 
-## RetroArch cores
+```bash
+tail -f "/mnt/cache/vhdx/Some Game.log"   # watch progress (Ctrl+C only stops watching)
+ps -p <PID>                                 # still running?
+kill -TERM -- -<PID>                        # cancel and delete the unfinished VHDX
+```
 
-Ensure the matching RetroArch cores are present in `/usr/lib/libretro`:
+Note the `-` in front of the PID in the cancel command. It sends the signal to the script *and* rsync together.
 
-- `mednafen_pce_libretro.so` for `.pce` files
-- `flycast_libretro.so` for `.cdi` files
+### Cancelling
+In a normal (foreground) run, press **Ctrl+C once**. In background mode, use the `kill` command above. Because the unfinished VHDX gets deleted anyway, the script doesn't bother writing out pending data: it drops it, unmounts, deletes the partial file and releases the devices, usually within seconds. Don't press Ctrl+C again while the cleanup message is showing.
 
-The `libretro` package group is installed by the script, but individual core package availability may depend on the distribution and package repositories.
+### Midnight Commander integration
 
-## Behavior and safeguards
+[mc_config](https://github.com/sharicov/mc_config) installs this script as `~/bin/vhdx_from_folder.sh` and adds an F2 menu entry: put the cursor on a folder in mc, press **F2 → C**, and `<folder>.vhdx` is created next to it. The same setup mounts VHDX files with Enter, so games can run straight from them.
 
-- Package installation uses `--needed --noconfirm`.
-- Existing Midnight Commander settings are preserved and updated in place where possible.
-- Extension entries are only added when that extension is not already handled in `mc.ext.ini`; existing entries are never replaced.
-- Existing VirusTotal, launcher and disk-image menu entries are not duplicated.
-- `~/bin/umu-run-wrapper` and `~/bin/vhdx-mount` are rewritten on every run, so re-running the script updates them.
-- The menu copy step starts with `/etc/mc/mc.menu` or `/usr/share/mc/mc.menu` when an existing user menu is not available.
+### Unraid tips
+- Unraid's flash drive (`/boot`) can't run scripts directly. Use `bash /boot/scripts/vhdx_from_folder.sh ...`, or copy the script to a share and `chmod +x` it.
+- For speed, write the output (and `--temp-dir`) to a disk or pool path such as `/mnt/cache/...` or `/mnt/disk1/...` rather than `/mnt/user/...`, which goes through Unraid's slower share layer.
+- It works from the **User Scripts** plugin. Use *Run in background* for large folders.
 
-## License
+### What's different from the Windows script
+- There's no `-DriveLetter` option (Linux has no drive letters) and no `-Detach` option: the VHDX is always unmounted and ready to copy to Windows when the script finishes.
+- Symlinks are skipped, like robocopy's `/XJ`. Linux owners and permissions aren't stored, since NTFS has no place for them. Timestamps are kept.
 
-Add a license file if you want to explicitly specify how this project may be reused.
+### ⚠️ About `--method nbd`
+The `nbd` method writes straight into the VHDX through `qemu-nbd`, so it needs no temporary space. However, it is **very slow** (QEMU's VHDX driver flushes on every new block). Worse, if it's interrupted, the kernel's `nbd` device can **hang until the next reboot**: `sync`, `qemu-nbd -d` and array stop all get stuck in `D` state. It is only used when you ask for it explicitly. Prefer the default `convert` method.
+
+If you ever end up in that state (`dmesg` shows `nbd0: Possible stuck request` and `qemu-nbd` shows as `<defunct>`):
+1. Kill what can be killed and delete the file: `pkill -9 -f 'ntfs-3g.*vhdx_mnt'`, `umount -l /tmp/vhdx_mnt.*`, `rm -f <file>.vhdx`.
+2. Stop Docker containers and VMs from the web UI. **Don't** press *Stop Array*, because it will hang.
+3. Reboot. Unraid may force the shutdown after its timeout and then run a parity check. That's expected.
+
+---
+
+## Using the VHDX
+- **Windows:** double‑click the `.vhdx` to mount it, and right‑click → **Eject** to unmount. To mount it automatically at startup, use *Disk Management → Attach VHD* together with a scheduled task, or `Mount-DiskImage` in PowerShell.
+- The volume is ordinary NTFS, so you can add, change or delete files after mounting. The usable space is fixed at creation, though. To grow it, detach it and run `diskpart` → `select vdisk file="X:\path.vhdx"` → `expand vdisk maximum=<MB>`, then attach it and extend the volume in Disk Management.
