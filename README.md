@@ -1,6 +1,6 @@
 # mc_config
 
-A Bash setup script that configures Midnight Commander for game launching and ROM browsing on Arch-based Linux systems.
+A Bash setup script that configures Midnight Commander for game launching, ROM browsing and running games from **VHDX disk images**, including images stored on a NAS, on Arch-based Linux systems.
 
 ## What it does
 
@@ -18,14 +18,17 @@ curl -fsSL https://raw.githubusercontent.com/sharicov/mc_config/main/mc_config.s
   - `gamescope`
   - `vulkan-tools`
   - `firefox`, `7zip`, `unzip`, `xz`, `zstd`, `bzip2`, `xdg-utils` (HTML, archives and default-app opening)
+  - `qemu-img` (provides `qemu-nbd`), `ntfs-3g` and `psmisc` (mounting VHDX/VHD images)
 - Configures the Midnight Commander skin as `yadt256-defbg` and disables shadows.
-- Adds `/mnt` and the current user's home directory to the Midnight Commander directory hotlist.
+- Adds `/mnt`, `/mnt/vhdx` (mounted disk images) and the current user's home directory to the Midnight Commander directory hotlist.
 - Creates `~/bin/umu-run-wrapper`, a helper that:
   - Removes backslashes Midnight Commander uses to escape spaces and other characters.
   - Runs the selected executable with GE-Proton through `umu-run`.
   - Displays MangoHud while the game is running.
+- Creates `~/bin/vhdx-mount`, a helper that mounts `.vhdx` / `.vhd` disk images (see [Disk images](#disk-images-vhdx--vhd)).
 - Adds custom Midnight Commander executable associations:
   - `.exe` files open through Gamescope in forced 4K (`3840x2160`) and `umu-run-wrapper`.
+  - `.vhdx` / `.vhd` disk images are mounted with `vhdx-mount` (pressing Enter again offers to unmount).
   - `.pce` PC Engine ROMs open with the RetroArch Mednafen PCE core.
   - `.cdi` Dreamcast ROMs open with the RetroArch Flycast core.
   - `.html` / `.htm` files open in Firefox.
@@ -34,7 +37,11 @@ curl -fsSL https://raw.githubusercontent.com/sharicov/mc_config/main/mc_config.s
   - PDF, e-books, Office/OpenDocument files, images, video, audio and `.torrent` files open with your default app via `xdg-open`.
   - `.url` shortcut files open their link in the default browser.
   - All matching is case-insensitive. Install the apps you want as defaults (for example LibreOffice, a PDF reader, mpv); the script does not pick them for you.
-- Adds a Midnight Commander user-menu entry that opens the current file on VirusTotal using its SHA-256 hash.
+- Adds Midnight Commander user-menu entries (F2):
+  - **V**: open the current file on VirusTotal using its SHA-256 hash
+  - **W**: run the current `.exe` with Gamescope + umu
+  - **M**: mount the current disk image **read-write**
+  - **U**: unmount all disk images
 
 ## Requirements
 
@@ -72,6 +79,8 @@ The script writes configuration to these locations:
 | `~/.config/mc/mc.ext.ini` | File associations |
 | `~/.config/mc/menu` | User menu entries |
 | `~/bin/umu-run-wrapper` | Windows executable launcher wrapper |
+| `~/bin/vhdx-mount` | VHDX/VHD mount helper |
+| `~/.cache/vhdx-mount/` | Records of which images are mounted where |
 
 ## Customizing the 4K launcher
 
@@ -94,6 +103,48 @@ Examples:
 - `-W 1920 -H 1080` for 1080p
 - Remove `-f` for windowed mode
 
+## Disk images (VHDX / VHD)
+
+Keep a game install packed as a single `.vhdx` file (for example one made with the VhdxFromFolder scripts) and run it straight from mc.
+
+1. In mc, select the `.vhdx` and press **Enter**. Enter your `sudo` password if asked.
+2. The image is mounted **read-only** at `/mnt/vhdx/<image name>`. Jump there with the hotlist (`Ctrl+\`).
+3. Press **Enter** on the game's `.exe` to start it as usual.
+4. When you're done, close the game, then press **Enter** on the `.vhdx` again and answer **y** to unmount. You can also use **F2 → U** to unmount everything.
+
+Read-only is the safe default. Proton keeps saves and settings in the prefix (`compatdata`), not in the game folder, and with a read-only mount there's never data waiting to be written to the image. If a game or mod really needs to write to its own folder, use **F2 → M** to mount it read-write.
+
+### Images on a NAS (NFS, CIFS/SMB)
+
+Images on network shares work too, as long as the share is **mounted in the system** (for example `/mnt/nas` via NFS or CIFS, or a GNOME/KDE share under `/run/user/…/gvfs`):
+
+- File locking is turned off, since many network shares don't support it.
+- If root can't read the file (NFS `root_squash`, gvfs/FUSE shares), the image is opened as your own user, and root only attaches the block device. Nothing needs to change on the NAS.
+
+> Don't open the image through mc's built-in network browsing (`smb://`, `sh://`, `sftp://` panels). For those, mc copies the whole file to a temporary folder first.
+
+A wired connection is recommended. The game reads its files over the network, so loading times depend on your NAS and link speed.
+
+### Command line
+
+```bash
+vhdx-mount "Game.vhdx"           # mount read-only (or offer to unmount if mounted)
+vhdx-mount --rw "Game.vhdx"      # mount read-write
+vhdx-mount -u "Game.vhdx"        # unmount
+vhdx-mount -u --all              # unmount everything mounted with vhdx-mount
+vhdx-mount -l                    # list mounted images
+```
+
+### How it works
+
+`qemu-nbd` exposes the image as a block device (`/dev/nbdX`), and the NTFS partition on it is mounted with the kernel `ntfs3` driver (falling back to `ntfs-3g`), owned by your user. Games run inside umu's container, which can see `/mnt` because the wrapper sets `PRESSURE_VESSEL_FILESYSTEMS_RW=/mnt`. That's why images are mounted under `/mnt/vhdx`.
+
+### Safety notes
+
+- **Always unmount before disconnecting**, which `vhdx-mount -u` does for you. Never `kill` a `qemu-nbd` process, and never pull the plug on an image mounted read-write. Interrupting it can leave the kernel's nbd device hung until the next reboot.
+- If unmounting says the image is *still in use*, close the game, and any terminal or mc panel that's inside `/mnt/vhdx/...`, then try again.
+- To skip the password prompt, you can allow passwordless `sudo` for `qemu-nbd`, `mount`, `umount`, `losetup`, `modprobe` and `ntfs-3g` in a sudoers drop-in. That's optional and up to you.
+
 ## RetroArch cores
 
 Ensure the matching RetroArch cores are present in `/usr/lib/libretro`:
@@ -108,7 +159,8 @@ The `libretro` package group is installed by the script, but individual core pac
 - Package installation uses `--needed --noconfirm`.
 - Existing Midnight Commander settings are preserved and updated in place where possible.
 - Extension entries are only added when that extension is not already handled in `mc.ext.ini`; existing entries are never replaced.
-- Existing VirusTotal menu entries are not duplicated.
+- Existing VirusTotal, launcher and disk-image menu entries are not duplicated.
+- `~/bin/umu-run-wrapper` and `~/bin/vhdx-mount` are rewritten on every run, so re-running the script updates them.
 - The menu copy step starts with `/etc/mc/mc.menu` or `/usr/share/mc/mc.menu` when an existing user menu is not available.
 
 ## License

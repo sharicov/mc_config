@@ -6,7 +6,7 @@ MC_DATA="$HOME/.local/share/mc"
 mkdir -p "$MC_CONF" "$MC_DATA" "$HOME/bin" "$HOME/.cache"
 
 # ---------- umu-run wrapper ----------
-echo "[1/5] Creating umu-run wrapper"
+echo "[1/6] Creating umu-run wrapper"
 cat > "$HOME/bin/umu-run-wrapper" << 'UMU_WRAPPER_END'
 #!/bin/bash
 LOG="$HOME/.cache/umu-run-wrapper.log"
@@ -25,8 +25,251 @@ exec mangohud umu-run "$CLEAN_PATH"
 UMU_WRAPPER_END
 chmod +x "$HOME/bin/umu-run-wrapper"
 
+# ---------- vhdx-mount helper ----------
+echo "[2/6] Creating vhdx-mount helper"
+cat > "$HOME/bin/vhdx-mount" << 'VHDX_MOUNT_END'
+#!/bin/bash
+# vhdx-mount - mount VHDX/VHD disk images (NTFS) so games can run from them.
+#
+#   vhdx-mount FILE          Mount FILE read-only at /mnt/vhdx/<name>
+#                            (if it's already mounted, offers to unmount it)
+#   vhdx-mount --rw FILE     Mount read-write
+#   vhdx-mount -u FILE       Unmount FILE
+#   vhdx-mount -u --all      Unmount every image mounted with this tool
+#   vhdx-mount -l            List mounted images
+#
+# Works for images on local disks and on NAS shares (NFS, CIFS/SMB, even gvfs):
+# file locking is turned off (network shares often don't support it), and when
+# root can't read the file (NFS root_squash, gvfs), the image is served as your
+# own user and root only attaches the block device.
+
+set -u
+BASE=/mnt/vhdx
+STATE="$HOME/.cache/vhdx-mount"
+mkdir -p "$STATE"
+
+pause() {
+    if [[ -t 0 && -z "${VHDX_NO_PAUSE:-}" ]]; then
+        read -rsn1 -p "Press any key to return..." || true
+        echo
+    fi
+}
+die()  { echo "ERROR: $*" >&2; pause; exit 1; }
+need() { command -v "$1" >/dev/null 2>&1 || die "'$1' not found. Install it: sudo pacman -S $2"; }
+
+# Escape a value for qemu's --image-opts (commas are doubled)
+optesc() { printf '%s' "${1//,/,,}"; }
+
+save_state() {   # file
+    {
+        printf 'FILE=%q\n' "$FILE"; printf 'MP=%q\n' "$MP"; printf 'NBD=%q\n' "$NBD"
+        printf 'LOOP=%q\n' "$LOOP"; printf 'SERVER_PID=%q\n' "$SERVER_PID"
+        printf 'SOCK=%q\n' "$SOCK"; printf 'MODE=%q\n' "$MODE"
+    } > "$1"
+}
+load_state() {
+    FILE=""; MP=""; NBD=""; LOOP=""; SERVER_PID=""; SOCK=""; MODE=""
+    # shellcheck disable=SC1090
+    source "$1"
+}
+
+# Release everything recorded in the loaded state. Returns 1 if still in use.
+release() {
+    if [[ -n "$MP" ]] && mountpoint -q "$MP"; then
+        if ! sudo umount "$MP"; then
+            echo "The image is still in use. Close the game (and any shell/mc panel inside $MP) first."
+            command -v fuser >/dev/null && sudo fuser -vm "$MP" 2>&1 | head -n 15
+            return 1
+        fi
+    fi
+    [[ -n "$MP" ]] && sudo rmdir "$MP" 2>/dev/null
+    [[ -n "$LOOP" ]] && sudo losetup -d "$LOOP" 2>/dev/null
+    if [[ -n "$NBD" && "$(cat "/sys/block/${NBD##*/}/size" 2>/dev/null)" != "0" ]]; then
+        sudo qemu-nbd -d "$NBD" >/dev/null 2>&1
+    fi
+    [[ -n "$SERVER_PID" ]] && kill "$SERVER_PID" 2>/dev/null
+    [[ -n "$SOCK" ]] && rm -f -- "$SOCK"
+    return 0
+}
+
+unmount_state() {   # state file
+    load_state "$1"
+    if release; then
+        rm -f -- "$1"
+        echo "Unmounted: $FILE"
+        return 0
+    fi
+    return 1
+}
+
+list_mounts() {
+    local st found=0
+    for st in "$STATE"/*.state; do
+        [[ -e "$st" ]] || continue
+        load_state "$st"
+        if mountpoint -q "$MP"; then
+            printf '%-40s %s (%s)\n' "$MP" "$FILE" "$MODE"; found=1
+        fi
+    done
+    (( found )) || echo "No images mounted."
+}
+
+resolve_file() {
+    local f="$1"
+    # mc may pass backslash-escaped names; fall back to the unescaped form
+    [[ -e "$f" ]] || f=$(printf '%s' "$f" | sed 's/\\//g')
+    [[ -f "$f" ]] || die "File not found: $1"
+    realpath -e -- "$f"
+}
+
+state_for() {   # image path -> state file path
+    local name; name=$(basename -- "$1"); name=${name%.*}
+    printf '%s/%s.state' "$STATE" "$name"
+}
+
+mount_image() {
+    local mode=$1 arg=$2 fmt name st part start i fstype mopts reply
+    FILE=$(resolve_file "$arg") || exit 1
+    case "${FILE,,}" in
+        *.vhdx) fmt=vhdx ;;
+        *.vhd)  fmt=vpc ;;
+        *)      die "Not a .vhdx or .vhd file: $FILE" ;;
+    esac
+    name=$(basename -- "$FILE"); name=${name%.*}
+    st=$(state_for "$FILE")
+
+    # Already mounted? Offer to unmount (so Enter in mc toggles).
+    if [[ -f "$st" ]]; then
+        local want="$FILE"
+        load_state "$st"
+        if [[ -n "$MP" ]] && mountpoint -q "$MP"; then
+            if [[ "$FILE" != "$want" ]]; then
+                die "Another image with the same name is mounted at $MP ($FILE)."
+            fi
+            echo "Already mounted at: $MP ($MODE)"
+            if [[ -t 0 ]]; then
+                read -rn1 -p "Unmount it now? [y/N] " reply; echo
+                if [[ "$reply" == [yY] ]]; then unmount_state "$st"; fi
+            fi
+            pause; exit 0
+        fi
+        release >/dev/null 2>&1      # leftovers from an earlier session
+        rm -f -- "$st"
+        FILE="$want"
+    fi
+
+    need qemu-nbd qemu-img
+    sudo -v || die "sudo is needed to attach and mount the image."
+
+    MP="$BASE/$name"; NBD=""; LOOP=""; SERVER_PID=""; SOCK=""; MODE=$mode
+    local ro_flag=(); [[ "$mode" == ro ]] && ro_flag=(--read-only)
+    local img_opts="driver=$fmt,file.driver=file,file.filename=$(optesc "$FILE"),file.locking=off"
+
+    sudo modprobe nbd max_part=16 || die "Could not load the nbd kernel module."
+
+    # Find a free /dev/nbdX
+    for i in /sys/block/nbd*; do
+        if [[ "$(cat "$i/size")" == "0" && ! -e "$i/pid" ]]; then NBD="/dev/${i##*/}"; break; fi
+    done
+    [[ -n "$NBD" ]] || die "No free /dev/nbd device."
+    save_state "$st"     # so a failed attempt can be cleaned up later
+
+    echo "Attaching $(basename -- "$FILE") ..."
+    if sudo test -r "$FILE"; then
+        sudo qemu-nbd --connect="$NBD" "${ro_flag[@]}" --image-opts "$img_opts" \
+            || { release; rm -f -- "$st"; die "qemu-nbd could not open the image."; }
+    else
+        # root can't read it (NFS root_squash, gvfs/FUSE share): serve it as this user
+        SOCK="$STATE/s.$$.sock"
+        qemu-nbd "${ro_flag[@]}" --fork --persistent --socket="$SOCK" \
+                 --pid-file="$STATE/s.$$.pid" --image-opts "$img_opts" \
+            || { rm -f -- "$st"; die "qemu-nbd could not open the image as $USER."; }
+        SERVER_PID=$(cat "$STATE/s.$$.pid" 2>/dev/null); rm -f -- "$STATE/s.$$.pid"
+        save_state "$st"
+        sudo qemu-nbd --connect="$NBD" "${ro_flag[@]}" \
+                 --image-opts "driver=nbd,server.type=unix,server.path=$(optesc "$SOCK")" \
+            || { release; rm -f -- "$st"; die "Could not attach the image served as $USER."; }
+    fi
+    save_state "$st"
+
+    # Wait for the device and its partitions
+    for i in {1..50}; do [[ "$(cat "/sys/block/${NBD##*/}/size")" != "0" ]] && break; sleep 0.1; done
+    sudo udevadm settle 2>/dev/null
+    part=""
+    for i in {1..30}; do
+        part=$(lsblk -nrpo NAME,FSTYPE "$NBD" 2>/dev/null | awk '$2 == "ntfs" { print $1; exit }')
+        [[ -n "$part" ]] && break
+        [[ -e "${NBD}p1" ]] && { part="${NBD}p1"; break; }
+        sleep 0.1
+    done
+    if [[ -z "$part" ]]; then
+        # nbd was loaded earlier without partition support: map partition 1 via a loop device
+        start=$(sudo partx -g -o START -n 1 "$NBD" 2>/dev/null | tr -d ' ')
+        if [[ -n "$start" ]]; then
+            local lro=(); [[ "$mode" == ro ]] && lro=(-r)
+            LOOP=$(sudo losetup -f --show "${lro[@]}" -o $(( start * 512 )) "$NBD") \
+                || { release; rm -f -- "$st"; die "Could not map the partition."; }
+            part=$LOOP
+            save_state "$st"
+        else
+            part=$NBD      # no partition table: filesystem on the whole disk
+        fi
+    fi
+
+    sudo mkdir -p "$MP"
+    mopts="$mode,uid=$(id -u),gid=$(id -g)"
+    fstype=""
+    if sudo mount -t ntfs3 -o "$mopts" "$part" "$MP" 2>/dev/null; then
+        fstype=ntfs3
+    elif command -v ntfs-3g >/dev/null && sudo ntfs-3g -o "$mopts" "$part" "$MP" 2>/dev/null; then
+        fstype=ntfs-3g
+    elif sudo mount -o "$mode" "$part" "$MP"; then
+        fstype=$(findmnt -rno FSTYPE "$MP")
+    else
+        release; rm -f -- "$st"
+        die "Could not mount the partition (not NTFS, or the volume needs a check in Windows)."
+    fi
+    save_state "$st"
+
+    echo
+    echo "Mounted: $FILE"
+    echo "     at: $MP   ($([[ $mode == ro ]] && echo read-only || echo read-write), $fstype)"
+    echo "Press Enter on the .vhdx again (or run: vhdx-mount -u \"$FILE\") to unmount."
+    pause
+}
+
+# ---------- main ----------
+MODE_ARG=ro
+case "${1:-}" in
+    -h|--help|"")
+        sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -l|--list)
+        list_mounts; exit 0 ;;
+    -u|--unmount)
+        [[ -n "${2:-}" ]] || die "Usage: vhdx-mount -u FILE | --all"
+        if [[ "$2" == "--all" ]]; then
+            rc=0
+            for st in "$STATE"/*.state; do
+                [[ -e "$st" ]] || continue
+                unmount_state "$st" || rc=1
+            done
+            exit $rc
+        fi
+        f=$(resolve_file "$2") || exit 1
+        st=$(state_for "$f")
+        [[ -f "$st" ]] || die "Not mounted by vhdx-mount: $f"
+        unmount_state "$st"; rc=$?
+        pause; exit $rc ;;
+    --rw)
+        MODE_ARG=rw; shift ;;
+esac
+[[ -n "${1:-}" ]] || die "No file given."
+mount_image "$MODE_ARG" "$1"
+VHDX_MOUNT_END
+chmod +x "$HOME/bin/vhdx-mount"
+
 # ---------- mc: skin + shadows ----------
-echo "[2/5] mc skin and shadows"
+echo "[3/6] mc skin and shadows"
 MC_INI="$MC_CONF/ini"
 [ -f "$MC_INI" ] || printf '[Midnight-Commander]\n' > "$MC_INI"
 grep -q '^\[Midnight-Commander\]' "$MC_INI" || sed -i '1i [Midnight-Commander]' "$MC_INI"
@@ -44,15 +287,16 @@ ls /usr/share/mc/skins/ 2>/dev/null | grep -q '^yadt256-defbg' \
     || echo "WARNING: skin yadt256-defbg not found, check: ls /usr/share/mc/skins/ | grep yadt"
 
 # ---------- mc: hotlist ----------
-echo "[3/5] mc hotlist"
+echo "[4/6] mc hotlist"
 for HOTLIST in "$MC_DATA/hotlist" "$MC_CONF/hotlist"; do
     touch "$HOTLIST"
     grep -q 'URL "/mnt"' "$HOTLIST" || echo 'ENTRY "/mnt" URL "/mnt"' >> "$HOTLIST"
     grep -qF "URL \"$HOME\"" "$HOTLIST" || echo "ENTRY \"~\" URL \"$HOME\"" >> "$HOTLIST"
+    grep -q 'URL "/mnt/vhdx"' "$HOTLIST" || echo 'ENTRY "/mnt/vhdx (mounted disk images)" URL "/mnt/vhdx"' >> "$HOTLIST"
 done
 
 # ---------- mc: extension file (add only what's missing) ----------
-echo "[4/5] mc extension file"
+echo "[5/6] mc extension file"
 MC_EXT="$MC_CONF/mc.ext.ini"
 [ -f "$MC_EXT" ] || printf '[mc.ext.ini]\nVersion=4.0\n' > "$MC_EXT"
 
@@ -83,6 +327,9 @@ add_ext() {
 
 # Windows games
 add_ext exe         .exe  '(gamescope -W 3840 -H 2160 -f -- ~/bin/umu-run-wrapper %f &)' '' nocase
+# Virtual disks: Enter mounts read-only at /mnt/vhdx/<name>; Enter again offers to unmount
+add_ext vhdx        .vhdx '~/bin/vhdx-mount %f' '' nocase
+add_ext vhd         .vhd  '~/bin/vhdx-mount %f' '' nocase
 # ROMs
 add_ext pce         .pce  'retroarch -L /usr/lib/libretro/mednafen_pce_libretro.so %f &'
 add_ext cdi         .cdi  'retroarch -L /usr/lib/libretro/flycast_libretro.so %f &'
@@ -122,7 +369,7 @@ add_group torrent "torrent" 'xdg-open %f &'
 # Windows .url / Linux .desktop-style internet shortcuts: open the URL in the default browser
 add_ext url .url 'xdg-open "$(grep -m1 -i "^URL=" %f | cut -d= -f2- | tr -d "\r")" &' '' nocase
 
-# ---------- mc: user menu (VirusTotal + fallback launcher) ----------
+# ---------- mc: user menu (VirusTotal, launcher, disk images) ----------
 MC_MENU="$MC_CONF/menu"
 if [ ! -f "$MC_MENU" ]; then
     for f in /etc/mc/mc.menu /usr/share/mc/mc.menu; do
@@ -136,16 +383,24 @@ fi
 if ! grep -q 'umu-run-wrapper' "$MC_MENU"; then
     printf '\nW       Run .exe with gamescope + umu\n\tgamescope -W 3840 -H 2160 -f -- ~/bin/umu-run-wrapper %%f &\n' >> "$MC_MENU"
 fi
+if ! grep -q 'vhdx-mount' "$MC_MENU"; then
+    printf '\nM       Mount disk image read-write (.vhdx/.vhd)\n\t~/bin/vhdx-mount --rw %%f\n' >> "$MC_MENU"
+    printf '\nU       Unmount all disk images\n\t~/bin/vhdx-mount -u --all; read -rsn1 -p "Press any key..."\n' >> "$MC_MENU"
+fi
 
 # ---------- Packages (last, non-fatal) ----------
-echo "[5/5] Installing packages"
+echo "[6/6] Installing packages"
 sudo pacman -S --needed --noconfirm libretro retroarch umu-launcher mangohud gamescope mc vulkan-tools firefox 7zip unzip xdg-utils xz zstd bzip2 \
+    qemu-img ntfs-3g psmisc \
     || echo "WARNING: pacman failed, check the package names"
 
 # ---------- Verify ----------
 echo
 echo "---- Check ----"
 [ -x "$HOME/bin/umu-run-wrapper" ] && echo "OK wrapper" || echo "MISSING wrapper"
+[ -x "$HOME/bin/vhdx-mount" ] && echo "OK vhdx-mount" || echo "MISSING vhdx-mount"
+grep -q '^\[vhdx\]' "$MC_EXT" && echo "OK mc.ext.ini [vhdx]" || echo "MISSING [vhdx]"
+command -v qemu-nbd >/dev/null && echo "OK qemu-nbd" || echo "MISSING qemu-nbd"
 grep -q '^\[exe\]' "$MC_EXT" && echo "OK mc.ext.ini [exe]" || echo "MISSING [exe]"
 command -v umu-run >/dev/null && echo "OK umu-run" || echo "MISSING umu-run"
 command -v gamescope >/dev/null && echo "OK gamescope" || echo "MISSING gamescope"
