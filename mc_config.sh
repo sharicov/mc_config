@@ -336,10 +336,11 @@ add_ext() {
 # (it goes to ~/.cache/gamescope.log) and the game keeps running if mc is closed
 add_ext exe         .exe  'setsid -f gamescope -W 3840 -H 2160 -f -- ~/bin/umu-run-wrapper %f >>~/.cache/gamescope.log 2>&1 </dev/null' '' nocase
 
-# Upgrade an [exe] entry from older versions of this script (keeps your gamescope options)
-if grep -q 'umu-run-wrapper' "$MC_EXT" && ! grep -q 'setsid -f gamescope' "$MC_EXT"; then
-    sed -i -E '/^\[exe\]/,/^\[/{/umu-run-wrapper/{/setsid/!s#^Open=\((.*) &\)[[:space:]]*$#Open=setsid -f \1 >>~/.cache/gamescope.log 2>\&1 </dev/null#}}' "$MC_EXT"
-    grep -q 'setsid -f gamescope' "$MC_EXT" && echo "  updated .exe launcher (output no longer covers mc)"
+# Upgrade launcher entries from older versions of this script, in every section
+# (e.g. [exe] and [exe-upper]); your gamescope options are kept
+if grep -E '^Open=\(.*umu-run-wrapper.*&\)[[:space:]]*$' "$MC_EXT" | grep -qv setsid; then
+    sed -i -E '/^Open=.*umu-run-wrapper/{/setsid/!s#^Open=\((.*) &\)[[:space:]]*$#Open=setsid -f \1 >>~/.cache/gamescope.log 2>\&1 </dev/null#}' "$MC_EXT"
+    echo "  updated .exe launcher(s): output no longer covers mc"
 fi
 # Virtual disks: Enter mounts read-only at /mnt/vhdx/<name>; Enter again offers to unmount
 add_ext vhdx        .vhdx '~/bin/vhdx-mount %f' '' nocase
