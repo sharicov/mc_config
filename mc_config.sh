@@ -411,12 +411,26 @@ add_menu 'vhdx-mount -u %f' \
     'D       Unmount (detach) this disk image' '~/bin/vhdx-mount -u %f'
 add_menu 'vhdx-mount -u --all' \
     'U       Unmount all disk images' '~/bin/vhdx-mount -u --all; read -rsn1 -p "Press any key..."'
+# Drag tagged files (or the file under the cursor) into a browser upload page
+add_menu 'dragon-drop' \
+    'G       Drag selected files to browser (dragon-drop)' 'setsid -f dragon-drop -a -x %s >/dev/null 2>&1 </dev/null'
 
 # ---------- Packages (last, non-fatal) ----------
 echo "[6/6] Installing packages"
 sudo pacman -S --needed --noconfirm libretro retroarch umu-launcher mangohud gamescope mc vulkan-tools firefox 7zip unzip xdg-utils xz zstd bzip2 \
     qemu-img ntfs-3g psmisc \
     || echo "WARNING: pacman failed, check the package names"
+
+# dragon-drop is in the AUR: install it with an AUR helper if one is available
+if ! command -v dragon-drop >/dev/null; then
+    if command -v yay >/dev/null; then
+        yay -S --needed --noconfirm dragon-drop || echo "WARNING: could not install dragon-drop"
+    elif command -v paru >/dev/null; then
+        paru -S --needed --noconfirm dragon-drop || echo "WARNING: could not install dragon-drop"
+    else
+        echo "NOTE: dragon-drop is in the AUR; install it with your AUR helper (e.g. yay -S dragon-drop)"
+    fi
+fi
 
 # ---------- Verify ----------
 echo
@@ -429,5 +443,6 @@ grep -q '^\[exe\]' "$MC_EXT" && echo "OK mc.ext.ini [exe]" || echo "MISSING [exe
 command -v umu-run >/dev/null && echo "OK umu-run" || echo "MISSING umu-run"
 command -v gamescope >/dev/null && echo "OK gamescope" || echo "MISSING gamescope"
 command -v mangohud >/dev/null && echo "OK mangohud" || echo "MISSING mangohud"
+command -v dragon-drop >/dev/null && echo "OK dragon-drop" || echo "MISSING dragon-drop (AUR)"
 echo "mc version: $(mc --version | head -n1)"
 echo "Done. Fully quit mc (F10) and start it again."

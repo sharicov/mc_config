@@ -19,6 +19,7 @@ curl -fsSL https://raw.githubusercontent.com/sharicov/mc_config/main/mc_config.s
   - `vulkan-tools`
   - `firefox`, `7zip`, `unzip`, `xz`, `zstd`, `bzip2`, `xdg-utils` (HTML, archives and default-app opening)
   - `qemu-img` (provides `qemu-nbd`), `ntfs-3g` and `psmisc` (mounting VHDX/VHD images)
+- Installs `dragon-drop` from the AUR when `yay` or `paru` is available (otherwise it tells you to install it)
 - Configures the Midnight Commander skin as `yadt256-defbg` and disables shadows.
 - Adds `/mnt`, `/mnt/vhdx` (mounted disk images) and the current user's home directory to the Midnight Commander directory hotlist.
 - Creates `~/bin/umu-run-wrapper`, a helper that:
@@ -43,6 +44,7 @@ curl -fsSL https://raw.githubusercontent.com/sharicov/mc_config/main/mc_config.s
   - **M**: mount the current disk image **read-write**
   - **D**: unmount the selected disk image
   - **U**: unmount all disk images
+  - **G**: drag the selected files into a browser (see [Uploading files from mc](#uploading-files-from-mc))
 
 ## Requirements
 
@@ -152,6 +154,16 @@ vhdx-mount -l                    # list mounted images
 - **Always unmount before disconnecting**, which `vhdx-mount -u` does for you. Never `kill` a `qemu-nbd` process, and never pull the plug on an image mounted read-write. Interrupting it can leave the kernel's nbd device hung until the next reboot.
 - If unmounting says the image is *still in use*, close the game, and any terminal or mc panel that's inside `/mnt/vhdx/...`, then try again.
 - To skip the password prompt, you can allow passwordless `sudo` for `qemu-nbd`, `mount`, `umount`, `losetup`, `modprobe` and `ntfs-3g` in a sudoers drop-in. That's optional and up to you.
+
+## Uploading files from mc
+
+Web upload pages (GitHub, Seafile, cloud drives, …) expect you to drag files in from a file manager. mc runs in a terminal, so it uses [dragon-drop](https://github.com/mwh/dragon) for this:
+
+1. Tag the files in mc with **Insert** (or just put the cursor on one file).
+2. Press **F2 → G**. A small dragon-drop window appears with the files.
+3. Drag from that window onto the upload area in your browser. The window closes after the drop.
+
+All tagged files are dragged together, as one drop. dragon-drop works on both X11 and Wayland. It's an AUR package: the script installs it automatically if you use `yay` or `paru`; otherwise run e.g. `yay -S dragon-drop` yourself.
 
 ## RetroArch cores
 
