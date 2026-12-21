@@ -21,6 +21,7 @@ curl -fsSL https://raw.githubusercontent.com/sharicov/mc_config/main/mc_config.s
   - `qemu-img` (provides `qemu-nbd`), `ntfs-3g`, `psmisc` and `rsync` (mounting and creating VHDX/VHD images)
 - Installs `dragon-drop` from the AUR when `yay` or `paru` is available (otherwise it tells you to install it)
 - Configures the Midnight Commander skin as `yadt256-defbg` and disables shadows.
+- Turns on **Compute totals** and **Verbose operation**, so copying and moving show an overall progress bar, total size, file count and ETA (not just the current file).
 - Adds `/mnt`, `/mnt/vhdx` (mounted disk images) and the current user's home directory to the Midnight Commander directory hotlist.
 - Creates `~/bin/umu-run-wrapper`, a helper that:
   - Removes backslashes Midnight Commander uses to escape spaces and other characters.
@@ -79,7 +80,7 @@ The script writes configuration to these locations:
 
 | Path | Purpose |
 | --- | --- |
-| `~/.config/mc/ini` | Midnight Commander skin and shadow settings |
+| `~/.config/mc/ini` | Midnight Commander skin, shadow and copy/move progress settings |
 | `~/.config/mc/hotlist` | Directory shortcuts |
 | `~/.config/mc/mc.ext.ini` | File associations |
 | `~/.config/mc/menu` | User menu entries |

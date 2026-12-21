@@ -999,6 +999,9 @@ set_mc_opt() {
 }
 set_mc_opt skin yadt256-defbg
 set_mc_opt shadows false
+# Copy/move: count files first, so there's an overall progress bar, file count and ETA
+set_mc_opt file_op_compute_totals true
+set_mc_opt verbose true
 ls /usr/share/mc/skins/ 2>/dev/null | grep -q '^yadt256-defbg' \
     || echo "WARNING: skin yadt256-defbg not found, check: ls /usr/share/mc/skins/ | grep yadt"
 
