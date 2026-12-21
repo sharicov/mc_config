@@ -45,7 +45,7 @@ curl -fsSL https://raw.githubusercontent.com/sharicov/mc_config/main/mc_config.s
   - **M**: mount the current disk image **read-write**
   - **C**: create a VHDX from the folder under the cursor (only shown on folders)
   - **D**: unmount the selected disk image
-  - **U**: unmount all disk images
+  - **U**: unmount everything mounted under `/mnt/vhdx`, wherever the cursor is
   - **G**: drag the selected files into a browser (see [Uploading files from mc](#uploading-files-from-mc))
 
 ## Requirements
@@ -123,9 +123,18 @@ Keep a game install packed as a single `.vhdx` file (for example one made with t
 1. In mc, select the `.vhdx` and press **Enter**. Enter your `sudo` password if asked.
 2. The image is mounted **read-only** at `/mnt/vhdx/<image name>`. Jump there with the hotlist (`Ctrl+\`).
 3. Press **Enter** on the game's `.exe` to start it as usual.
-4. When you're done, close the game, then press **Enter** on the `.vhdx` again and answer **y** to unmount. You can also select the `.vhdx` and use **F2 → D**, or use **F2 → U** to unmount everything.
+4. When you're done, close the game, then press **Enter** on the `.vhdx` again and answer **y** to unmount. You can also use **F2 → D** with the cursor on the `.vhdx`, on its folder under `/mnt/vhdx`, or on `/mnt/vhdx` itself (which unmounts everything), or use **F2 → U** to unmount everything.
 
 Read-only is the safe default. Proton keeps saves and settings in the prefix (`compatdata`), not in the game folder, and with a read-only mount there's never data waiting to be written to the image. If a game or mod really needs to write to its own folder, use **F2 → M** to mount it read-write.
+
+### Several images at once
+
+You can mount as many images as you like; each gets its own folder under `/mnt/vhdx`. The same image is never attached twice, because two writers would corrupt it:
+
+- Pressing Enter (or **F2 → M**) on an image that's already mounted shows where it's mounted and offers to unmount it. This also works when you open the same file under another path, e.g. through a symlink.
+- If the file is already open by any `qemu-nbd` process, even one started by hand or by an older version, it's refused with a message saying where it's in use.
+- To switch an image between read-only and read-write, unmount it first, then mount it the other way.
+- Two *different* images with the same file name (e.g. `Game.vhdx` from two folders) both work: the second one is mounted at `/mnt/vhdx/Game (2)`.
 
 ### Images on a NAS (NFS, CIFS/SMB)
 
@@ -143,8 +152,8 @@ A wired connection is recommended. The game reads its files over the network, so
 ```bash
 vhdx-mount "Game.vhdx"           # mount read-only (or offer to unmount if mounted)
 vhdx-mount --rw "Game.vhdx"      # mount read-write
-vhdx-mount -u "Game.vhdx"        # unmount
-vhdx-mount -u --all              # unmount everything mounted with vhdx-mount
+vhdx-mount -u "Game.vhdx"        # unmount (also works with /mnt/vhdx/Game or any folder inside it)
+vhdx-mount -u --all              # unmount everything under /mnt/vhdx (even images not mounted by vhdx-mount)
 vhdx-mount -l                    # list mounted images
 ```
 

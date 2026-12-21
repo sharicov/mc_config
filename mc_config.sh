@@ -34,8 +34,9 @@ cat > "$HOME/bin/vhdx-mount" << 'VHDX_MOUNT_END'
 #   vhdx-mount FILE          Mount FILE read-only at /mnt/vhdx/<name>
 #                            (if it's already mounted, offers to unmount it)
 #   vhdx-mount --rw FILE     Mount read-write
-#   vhdx-mount -u FILE       Unmount FILE
-#   vhdx-mount -u --all      Unmount every image mounted with this tool
+#   vhdx-mount -u FILE       Unmount FILE (also accepts the image's folder under /mnt/vhdx,
+#                            or /mnt/vhdx itself = everything)
+#   vhdx-mount -u --all      Unmount everything mounted under /mnt/vhdx
 #   vhdx-mount -l            List mounted images
 #
 # Works for images on local disks and on NAS shares (NFS, CIFS/SMB, even gvfs):
@@ -102,6 +103,56 @@ unmount_state() {   # state file
     return 1
 }
 
+# Detach the disk device(s) behind a mount source: /dev/nbdXpY, /dev/nbdX or /dev/loopN
+detach_source() {
+    local src=$1 nbd="" back
+    case "$src" in
+        /dev/nbd*)  nbd=${src%%p[0-9]*} ;;
+        /dev/loop*) back=$(losetup -nO BACK-FILE "$src" 2>/dev/null | sed 's/[[:space:]]*$//')
+                    sudo losetup -d "$src" 2>/dev/null
+                    [[ "$back" == /dev/nbd* ]] && nbd=${back%%p[0-9]*} ;;
+    esac
+    if [[ -n "$nbd" && "$(cat "/sys/block/${nbd##*/}/size" 2>/dev/null)" != "0" ]]; then
+        sudo qemu-nbd -d "$nbd" >/dev/null 2>&1
+    fi
+}
+
+# Unmount EVERYTHING under $BASE, whether or not vhdx-mount recorded it
+unmount_all() {
+    local rc=0 n=0 st mp src
+    sudo -v || die "sudo is needed to unmount."
+    # 1. Images vhdx-mount knows about (also stops any helper process it started)
+    for st in "$STATE"/*.state; do
+        [[ -e "$st" ]] || continue
+        load_state "$st"
+        if [[ -n "$MP" ]] && mountpoint -q "$MP"; then
+            n=$(( n + 1 ))
+            unmount_state "$st" || rc=1
+        else
+            release >/dev/null 2>&1; rm -f -- "$st"     # stale record
+        fi
+    done
+    # 2. Anything else still mounted under $BASE (mounted by hand, or records lost);
+    #    deepest first. findmnt escapes spaces etc. as \xNN, printf %b decodes them.
+    while IFS= read -r mp; do
+        mp=$(printf '%b' "$mp")
+        [[ "$mp" == "$BASE"/* ]] || continue
+        n=$(( n + 1 ))
+        src=$(findmnt -rno SOURCE --mountpoint "$mp" | head -n1)
+        src=$(printf '%b' "$src")
+        if sudo umount "$mp"; then
+            sudo rmdir "$mp" 2>/dev/null
+            detach_source "$src"
+            echo "Unmounted: $mp"
+        else
+            echo "Still in use: $mp - close the game and move mc panels out of it."
+            rc=1
+        fi
+    done < <(findmnt -rn -o TARGET | sort -r)
+    (( n )) || echo "Nothing is mounted under $BASE."
+    return $rc
+}
+
 list_mounts() {
     local st found=0
     for st in "$STATE"/*.state; do
@@ -122,9 +173,51 @@ resolve_file() {
     realpath -e -- "$f"
 }
 
-state_for() {   # image path -> state file path
+# Identity of a file (device:inode), so the same image is recognised under any path
+file_id() { stat -L -c '%d:%i' -- "$1" 2>/dev/null || sudo stat -L -c '%d:%i' -- "$1" 2>/dev/null; }
+
+new_state_path() {   # unique per image file
     local name; name=$(basename -- "$1"); name=${name%.*}
-    printf '%s/%s.state' "$STATE" "$name"
+    printf '%s/%s.%s.state' "$STATE" "$name" "$(printf '%s' "$1" | md5sum | cut -c1-8)"
+}
+
+find_state() {   # image path -> state file recorded for it (any path to the same file)
+    local want=$1 want_id st
+    want_id=$(file_id "$want")
+    for st in "$STATE"/*.state; do
+        [[ -e "$st" ]] || continue
+        ( load_state "$st"
+          [[ "$FILE" == "$want" ]] || { [[ -n "$want_id" ]] && [[ "$(file_id "$FILE")" == "$want_id" ]]; }
+        ) && { printf '%s' "$st"; return 0; }
+    done
+    return 1
+}
+
+# Is this image file already open by any qemu-nbd process (ours, older, or started by hand)?
+# Prints a description of where it's in use; returns 1 if it isn't.
+image_in_use() {
+    local id pid ids dev nbd mp desc=""
+    id=$(file_id "$1") || return 1
+    for pid in $(pgrep -x qemu-nbd); do
+        # read the process's open files (root's processes need sudo)
+        if [[ "$(stat -c %u "/proc/$pid" 2>/dev/null)" == "$(id -u)" ]]; then
+            ids=$(stat -L -c '%d:%i' /proc/"$pid"/fd/* 2>/dev/null)
+        else
+            ids=$(sudo sh -c "stat -L -c '%d:%i' /proc/$pid/fd/* 2>/dev/null")
+        fi
+        grep -qxF -- "$id" <<<"$ids" || continue
+        desc="qemu-nbd (PID $pid)"
+        for dev in /sys/block/nbd*; do
+            [[ "$(cat "$dev/pid" 2>/dev/null)" == "$pid" ]] || continue
+            nbd="/dev/${dev##*/}"
+            desc+=", attached as $nbd"
+            mp=$(lsblk -nrpo MOUNTPOINT "$nbd" 2>/dev/null | grep -m1 . | sed 's/\\x20/ /g')
+            [[ -n "$mp" ]] && desc+=", mounted at $mp"
+        done
+        printf '%s' "$desc"
+        return 0
+    done
+    return 1
 }
 
 mount_image() {
@@ -136,17 +229,16 @@ mount_image() {
         *)      die "Not a .vhdx or .vhd file: $FILE" ;;
     esac
     name=$(basename -- "$FILE"); name=${name%.*}
-    st=$(state_for "$FILE")
 
-    # Already mounted? Offer to unmount (so Enter in mc toggles).
-    if [[ -f "$st" ]]; then
+    # Already mounted by vhdx-mount? Offer to unmount (so Enter in mc toggles).
+    if st=$(find_state "$FILE"); then
         local want="$FILE"
         load_state "$st"
         if [[ -n "$MP" ]] && mountpoint -q "$MP"; then
-            if [[ "$FILE" != "$want" ]]; then
-                die "Another image with the same name is mounted at $MP ($FILE)."
+            echo "Already mounted at: $MP ($([[ $MODE == ro ]] && echo read-only || echo read-write))"
+            if [[ "$mode" != "$MODE" ]]; then
+                echo "To mount it $([[ $mode == ro ]] && echo read-only || echo read-write) instead, unmount it first."
             fi
-            echo "Already mounted at: $MP ($MODE)"
             if [[ -t 0 ]]; then
                 read -rn1 -p "Unmount it now? [y/N] " reply; echo
                 if [[ "$reply" == [yY] ]]; then unmount_state "$st"; fi
@@ -161,7 +253,21 @@ mount_image() {
     need qemu-nbd qemu-img
     sudo -v || die "sudo is needed to attach and mount the image."
 
-    MP="$BASE/$name"; NBD=""; LOOP=""; SERVER_PID=""; SOCK=""; MODE=$mode
+    # Open somewhere else (mounted by hand, an older version, lost records)?
+    # Never attach the same image twice: two writers would corrupt it.
+    local inuse
+    if inuse=$(image_in_use "$FILE"); then
+        die "This image is already in use: $inuse.
+       It won't be attached a second time. Unmount it first (F2 -> U, or: vhdx-mount -u --all)."
+    fi
+
+    # Mount folder: /mnt/vhdx/<name>, or "<name> (2)" etc. if a different image uses that name
+    MP="$BASE/$name"; i=2
+    while mountpoint -q "$MP" 2>/dev/null || { [[ -d "$MP" ]] && [[ -n "$(ls -A -- "$MP" 2>/dev/null)" ]]; }; do
+        MP="$BASE/$name ($i)"; i=$(( i + 1 ))
+    done
+    st=$(new_state_path "$FILE")
+    NBD=""; LOOP=""; SERVER_PID=""; SOCK=""; MODE=$mode
     local ro_flag=(); [[ "$mode" == ro ]] && ro_flag=(--read-only)
     local img_opts="driver=$fmt,file.driver=file,file.filename=$(optesc "$FILE"),file.locking=off"
 
@@ -248,22 +354,36 @@ mount_image() {
 MODE_ARG=ro
 case "${1:-}" in
     -h|--help|"")
-        sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -l|--list)
         list_mounts; exit 0 ;;
     -u|--unmount)
-        [[ -n "${2:-}" ]] || die "Usage: vhdx-mount -u FILE | --all"
-        if [[ "$2" == "--all" ]]; then
-            rc=0
+        [[ -n "${2:-}" ]] || die "Usage: vhdx-mount -u FILE | FOLDER | --all"
+        target="$2"
+        [[ -e "$target" ]] || target=$(printf '%s' "$target" | sed 's/\\//g')
+        # /mnt/vhdx itself means "everything"
+        if [[ "$target" == "--all" ]] || { [[ -d "$target" ]] && [[ "$(realpath -e -- "$target")" == "$BASE" ]]; }; then
+            unmount_all; rc=$?
+            pause; exit $rc
+        fi
+        if [[ -d "$target" ]]; then
+            # A mounted image's folder (or anything inside one): find which image it is
+            d=$(realpath -e -- "$target")
+            found=""
             for st in "$STATE"/*.state; do
                 [[ -e "$st" ]] || continue
-                unmount_state "$st" || rc=1
+                load_state "$st"
+                [[ -n "$MP" ]] || continue
+                if [[ "$d" == "$MP" || "$d" == "$MP"/* ]]; then found=$st; break; fi
             done
-            exit $rc
+            [[ -n "$found" ]] || die "Not a mounted disk image: $d
+       Put the cursor on the .vhdx file, or on its folder under $BASE."
+            unmount_state "$found"; rc=$?
+            pause; exit $rc
         fi
-        f=$(resolve_file "$2") || exit 1
-        st=$(state_for "$f")
-        [[ -f "$st" ]] || die "Not mounted by vhdx-mount: $f"
+        f=$(resolve_file "$target") || exit 1
+        st=$(find_state "$f") || die "Not mounted by vhdx-mount: $f
+       (F2 -> U unmounts everything under $BASE.)"
         unmount_state "$st"; rc=$?
         pause; exit $rc ;;
     --rw)
@@ -1000,7 +1120,10 @@ add_menu 'vhdx-mount --rw' \
 add_menu 'vhdx-mount -u %f' \
     'D       Unmount (detach) this disk image' '~/bin/vhdx-mount -u %f'
 add_menu 'vhdx-mount -u --all' \
-    'U       Unmount all disk images' '~/bin/vhdx-mount -u --all; read -rsn1 -p "Press any key..."'
+    'U       Unmount all disk images (everything in /mnt/vhdx)' '~/bin/vhdx-mount -u --all'
+# Older U entry had its own "Press any key" (the helper now pauses itself): drop the extra one
+sed -i 's|^\([[:space:]]*~/bin/vhdx-mount -u --all\); read -rsn1 -p "Press any key\.\.\."$|\1|' "$MC_MENU"
+sed -i 's|^U       Unmount all disk images$|U       Unmount all disk images (everything in /mnt/vhdx)|' "$MC_MENU"
 # Pack the folder under the cursor into <folder>.vhdx next to it (shown only on folders)
 if ! grep -qF 'vhdx_from_folder.sh' "$MC_MENU"; then
     printf '\n+ t d\nC       Create VHDX from this folder\n\t%s\n' \
