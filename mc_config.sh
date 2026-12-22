@@ -1024,18 +1024,31 @@ MC_INI="$MC_CONF/ini"
 [ -f "$MC_INI" ] || printf '[Midnight-Commander]\n' > "$MC_INI"
 grep -q '^\[Midnight-Commander\]' "$MC_INI" || sed -i '1i [Midnight-Commander]' "$MC_INI"
 
-set_mc_opt() {
-    if grep -q "^$1=" "$MC_INI"; then
-        sed -i "s|^$1=.*|$1=$2|" "$MC_INI"
-    else
-        sed -i "/^\[Midnight-Commander\]/a $1=$2" "$MC_INI"
-    fi
+# set_mc_opt_in <section> <key> <value>: set a key inside one [section] of mc's ini
+# (adds the key, or the whole section, if missing; other sections are left alone)
+set_mc_opt_in() {
+    local tmp; tmp=$(mktemp)
+    awk -v sec="[$1]" -v key="$2" -v val="$3" '
+        # blank lines inside the section are held back, so a new key goes
+        # right after the last setting of the section, not after the gap
+        function flush() { if (insec && !done) { print key "=" val; done = 1 } }
+        function blanks() { while (nb > 0) { print ""; nb-- } }
+        /^\[.*\][[:space:]]*$/ { flush(); blanks(); insec = ($0 == sec); if (insec) seen = 1; print; next }
+        insec && /^[[:space:]]*$/ { nb++; next }
+        insec && index($0, key "=") == 1 { blanks(); if (!done) { print key "=" val; done = 1 } next }
+        { blanks(); print }
+        END { flush(); blanks(); if (!seen) { print ""; print sec; print key "=" val } }
+    ' "$MC_INI" > "$tmp" && cat "$tmp" > "$MC_INI"
+    rm -f "$tmp"
 }
+set_mc_opt() { set_mc_opt_in Midnight-Commander "$1" "$2"; }
 set_mc_opt skin yadt256-defbg
 set_mc_opt shadows false
 # Copy/move: count files first, so there's an overall progress bar, file count and ETA
 set_mc_opt file_op_compute_totals true
 set_mc_opt verbose true
+# Panel options: Lynx-like motion (Left = parent folder, Right = enter folder)
+set_mc_opt_in Panels navigate_with_arrows true
 ls /usr/share/mc/skins/ 2>/dev/null | grep -q '^yadt256-defbg' \
     || echo "WARNING: skin yadt256-defbg not found, check: ls /usr/share/mc/skins/ | grep yadt"
 
