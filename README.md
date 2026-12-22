@@ -22,21 +22,21 @@ curl -fsSL https://raw.githubusercontent.com/sharicov/mc_config/main/mc_config.s
 - Installs `dragon-drop` from the AUR when `yay` or `paru` is available (otherwise it tells you to install it)
 - Configures the Midnight Commander skin as `yadt256-defbg` and disables shadows.
 - Turns on **Compute totals** and **Verbose operation**, so copying and moving show an overall progress bar, total size, file count and ETA (not just the current file).
-- Adds `/mnt`, `/mnt/vhdx` (mounted disk images) and the current user's home directory to the Midnight Commander directory hotlist.
+- Adds `/mnt`, `/mnt/vhdx` (mounted disk images), `/mnt/iso` (mounted ISO images) and the current user's home directory to the Midnight Commander directory hotlist.
 - Creates `~/bin/umu-run-wrapper`, a helper that:
   - Removes backslashes Midnight Commander uses to escape spaces and other characters.
   - Runs the selected executable with GE-Proton through `umu-run`.
   - Displays MangoHud while the game is running.
-- Creates `~/bin/vhdx-mount`, a helper that mounts `.vhdx` / `.vhd` disk images (see [Disk images](#disk-images-vhdx--vhd)).
+- Creates `~/bin/vhdx-mount`, a helper that mounts `.vhdx` / `.vhd` disk images and `.iso` images (see [Disk images](#disk-images-vhdx--vhd--iso)).
 - Installs `~/bin/vhdx_from_folder.sh`, which packs a folder into a VHDX (see [Creating a VHDX from a folder](#creating-a-vhdx-from-a-folder)).
 - Adds custom Midnight Commander executable associations:
   - `.exe` files open through Gamescope in forced 4K (`3840x2160`) and `umu-run-wrapper`.
-  - `.vhdx` / `.vhd` disk images are mounted with `vhdx-mount` (pressing Enter again offers to unmount).
+  - `.vhdx` / `.vhd` disk images and `.iso` images are mounted with `vhdx-mount` (pressing Enter again offers to unmount).
   - `.pce` PC Engine ROMs open with the RetroArch Mednafen PCE core.
   - `.cdi` Dreamcast ROMs open with the RetroArch Flycast core.
   - `.html` / `.htm` files open in Firefox.
   - `.7z`, `.zip` and `.rar` archives (any letter case) open as virtual folders, with the archive viewer on F3. `.rar` is handled through `7z`.
-  - Tar archives (`.tar`, `.tar.gz`/`.tgz`, `.tar.bz2`, `.tar.xz`, `.tar.zst`), `.iso` and `.deb` open as virtual folders.
+  - Tar archives (`.tar`, `.tar.gz`/`.tgz`, `.tar.bz2`, `.tar.xz`, `.tar.zst`) and `.deb` open as virtual folders.
   - PDF, e-books, Office/OpenDocument files, images, video, audio and `.torrent` files open with your default app via `xdg-open`.
   - `.url` shortcut files open their link in the default browser.
   - All matching is case-insensitive. Install the apps you want as defaults (for example LibreOffice, a PDF reader, mpv); the script does not pick them for you.
@@ -45,8 +45,8 @@ curl -fsSL https://raw.githubusercontent.com/sharicov/mc_config/main/mc_config.s
   - **W**: run the current `.exe` with Gamescope + umu
   - **M**: mount the current disk image **read-write**
   - **C**: create a VHDX from the folder under the cursor (only shown on folders)
-  - **D**: unmount the selected disk image
-  - **U**: unmount everything mounted under `/mnt/vhdx`, wherever the cursor is
+  - **D**: unmount the selected disk image or ISO
+  - **U**: unmount everything mounted under `/mnt/vhdx` and `/mnt/iso`, wherever the cursor is
   - **G**: drag the selected files into a browser (see [Uploading files from mc](#uploading-files-from-mc))
 
 ## Requirements
@@ -117,7 +117,7 @@ Examples:
 - `-W 1920 -H 1080` for 1080p
 - Remove `-f` for windowed mode
 
-## Disk images (VHDX / VHD)
+## Disk images (VHDX / VHD / ISO)
 
 Keep a game install packed as a single `.vhdx` file (for example one made with the VhdxFromFolder scripts) and run it straight from mc.
 
@@ -127,6 +127,17 @@ Keep a game install packed as a single `.vhdx` file (for example one made with t
 4. When you're done, close the game, then press **Enter** on the `.vhdx` again and answer **y** to unmount. You can also use **F2 → D** with the cursor on the `.vhdx`, on its folder under `/mnt/vhdx`, or on `/mnt/vhdx` itself (which unmounts everything), or use **F2 → U** to unmount everything.
 
 Read-only is the safe default. Proton keeps saves and settings in the prefix (`compatdata`), not in the game folder, and with a read-only mount there's never data waiting to be written to the image. If a game or mod really needs to write to its own folder, use **F2 → M** to mount it read-write.
+
+### ISO images
+
+`.iso` files (any letter case) work the same way: press **Enter** to mount, Enter again (or **F2 → D**) to unmount.
+
+- ISOs are mounted at `/mnt/iso/<image name>`, always **read-only**. **F2 → M** mounts them read-only too.
+- UDF is tried first (common on game DVDs, supports long file names), then ISO 9660. Hybrid ISOs, such as Linux installers, work too.
+- ISOs on a NAS, several ISOs at once, and protection against mounting the same ISO twice all work as for VHDX files (see below).
+- **F2 → U** unmounts ISOs and disk images together. **F2 → D** on `/mnt/iso` unmounts only the ISOs.
+
+Older versions of this setup opened ISOs as a virtual folder inside mc. Re-running the script switches existing `.iso` associations to mounting.
 
 ### Several images at once
 
@@ -154,7 +165,8 @@ A wired connection is recommended. The game reads its files over the network, so
 vhdx-mount "Game.vhdx"           # mount read-only (or offer to unmount if mounted)
 vhdx-mount --rw "Game.vhdx"      # mount read-write
 vhdx-mount -u "Game.vhdx"        # unmount (also works with /mnt/vhdx/Game or any folder inside it)
-vhdx-mount -u --all              # unmount everything under /mnt/vhdx (even images not mounted by vhdx-mount)
+vhdx-mount "Game.iso"            # mount an ISO (always read-only) at /mnt/iso/Game
+vhdx-mount -u --all              # unmount everything under /mnt/vhdx and /mnt/iso (even if not mounted by vhdx-mount)
 vhdx-mount -l                    # list mounted images
 ```
 
@@ -165,7 +177,7 @@ vhdx-mount -l                    # list mounted images
 ### Safety notes
 
 - **Always unmount before disconnecting**, which `vhdx-mount -u` does for you. Never `kill` a `qemu-nbd` process, and never pull the plug on an image mounted read-write. Interrupting it can leave the kernel's nbd device hung until the next reboot.
-- If unmounting says the image is *still in use*, close the game, and any terminal or mc panel that's inside `/mnt/vhdx/...`, then try again.
+- If unmounting says the image is *still in use*, close the game, and any terminal or mc panel that's inside `/mnt/vhdx/...` or `/mnt/iso/...`, then try again.
 - To skip the password prompt, you can allow passwordless `sudo` for `qemu-nbd`, `mount`, `umount`, `losetup`, `modprobe` and `ntfs-3g` in a sudoers drop-in. That's optional and up to you.
 
 ## Creating a VHDX from a folder

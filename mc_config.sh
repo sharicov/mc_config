@@ -29,14 +29,15 @@ chmod +x "$HOME/bin/umu-run-wrapper"
 echo "[2/7] Creating vhdx-mount helper"
 cat > "$HOME/bin/vhdx-mount" << 'VHDX_MOUNT_END'
 #!/bin/bash
-# vhdx-mount - mount VHDX/VHD disk images (NTFS) so games can run from them.
+# vhdx-mount - mount VHDX/VHD disk images (NTFS) and ISO images, e.g. to run games.
 #
-#   vhdx-mount FILE          Mount FILE read-only at /mnt/vhdx/<name>
-#                            (if it's already mounted, offers to unmount it)
-#   vhdx-mount --rw FILE     Mount read-write
-#   vhdx-mount -u FILE       Unmount FILE (also accepts the image's folder under /mnt/vhdx,
-#                            or /mnt/vhdx itself = everything)
-#   vhdx-mount -u --all      Unmount everything mounted under /mnt/vhdx
+#   vhdx-mount FILE          Mount FILE read-only: .vhdx/.vhd at /mnt/vhdx/<name>,
+#                            .iso at /mnt/iso/<name> (if it's already mounted, offers
+#                            to unmount it)
+#   vhdx-mount --rw FILE     Mount read-write (.vhdx/.vhd only; ISOs are always read-only)
+#   vhdx-mount -u FILE       Unmount FILE (also accepts the image's folder, or
+#                            /mnt/vhdx or /mnt/iso itself = everything in it)
+#   vhdx-mount -u --all      Unmount everything under /mnt/vhdx and /mnt/iso
 #   vhdx-mount -l            List mounted images
 #
 # Works for images on local disks and on NAS shares (NFS, CIFS/SMB, even gvfs):
@@ -45,7 +46,8 @@ cat > "$HOME/bin/vhdx-mount" << 'VHDX_MOUNT_END'
 # own user and root only attaches the block device.
 
 set -u
-BASE=/mnt/vhdx
+BASE=/mnt/vhdx          # .vhdx / .vhd
+ISO_BASE=/mnt/iso       # .iso
 STATE="$HOME/.cache/vhdx-mount"
 mkdir -p "$STATE"
 
@@ -117,14 +119,22 @@ detach_source() {
     fi
 }
 
-# Unmount EVERYTHING under $BASE, whether or not vhdx-mount recorded it
+# Unmount EVERYTHING under the given folders (default: /mnt/vhdx and /mnt/iso),
+# whether or not vhdx-mount recorded it
+under_bases() {   # path base... -> true if path is inside one of the bases
+    local p=$1 b; shift
+    for b in "$@"; do [[ "$p" == "$b"/* ]] && return 0; done
+    return 1
+}
 unmount_all() {
-    local rc=0 n=0 st mp src
+    local rc=0 n=0 st mp src bases=("$@")
+    (( ${#bases[@]} )) || bases=("$BASE" "$ISO_BASE")
     sudo -v || die "sudo is needed to unmount."
     # 1. Images vhdx-mount knows about (also stops any helper process it started)
     for st in "$STATE"/*.state; do
         [[ -e "$st" ]] || continue
         load_state "$st"
+        under_bases "$MP" "${bases[@]}" || continue
         if [[ -n "$MP" ]] && mountpoint -q "$MP"; then
             n=$(( n + 1 ))
             unmount_state "$st" || rc=1
@@ -132,11 +142,11 @@ unmount_all() {
             release >/dev/null 2>&1; rm -f -- "$st"     # stale record
         fi
     done
-    # 2. Anything else still mounted under $BASE (mounted by hand, or records lost);
+    # 2. Anything else still mounted there (mounted by hand, or records lost);
     #    deepest first. findmnt escapes spaces etc. as \xNN, printf %b decodes them.
     while IFS= read -r mp; do
         mp=$(printf '%b' "$mp")
-        [[ "$mp" == "$BASE"/* ]] || continue
+        under_bases "$mp" "${bases[@]}" || continue
         n=$(( n + 1 ))
         src=$(findmnt -rno SOURCE --mountpoint "$mp" | head -n1)
         src=$(printf '%b' "$src")
@@ -149,7 +159,7 @@ unmount_all() {
             rc=1
         fi
     done < <(findmnt -rn -o TARGET | sort -r)
-    (( n )) || echo "Nothing is mounted under $BASE."
+    (( n )) || echo "Nothing is mounted under ${bases[*]}."
     return $rc
 }
 
@@ -223,10 +233,13 @@ image_in_use() {
 mount_image() {
     local mode=$1 arg=$2 fmt name st part start i fstype mopts reply
     FILE=$(resolve_file "$arg") || exit 1
+    local kind=disk mbase=$BASE
     case "${FILE,,}" in
         *.vhdx) fmt=vhdx ;;
         *.vhd)  fmt=vpc ;;
-        *)      die "Not a .vhdx or .vhd file: $FILE" ;;
+        *.iso)  fmt=raw; kind=iso; mbase=$ISO_BASE
+                if [[ "$mode" == rw ]]; then echo "ISO images are always mounted read-only."; mode=ro; fi ;;
+        *)      die "Not a .vhdx, .vhd or .iso file: $FILE" ;;
     esac
     name=$(basename -- "$FILE"); name=${name%.*}
 
@@ -262,9 +275,9 @@ mount_image() {
     fi
 
     # Mount folder: /mnt/vhdx/<name>, or "<name> (2)" etc. if a different image uses that name
-    MP="$BASE/$name"; i=2
+    MP="$mbase/$name"; i=2
     while mountpoint -q "$MP" 2>/dev/null || { [[ -d "$MP" ]] && [[ -n "$(ls -A -- "$MP" 2>/dev/null)" ]]; }; do
-        MP="$BASE/$name ($i)"; i=$(( i + 1 ))
+        MP="$mbase/$name ($i)"; i=$(( i + 1 ))
     done
     st=$(new_state_path "$FILE")
     NBD=""; LOOP=""; SERVER_PID=""; SOCK=""; MODE=$mode
@@ -307,31 +320,45 @@ mount_image() {
     # Wait for the device and its partitions
     for i in {1..50}; do [[ "$(cat "/sys/block/${NBD##*/}/size")" != "0" ]] && break; sleep 0.1; done
     sudo udevadm settle 2>/dev/null
-    part=""
-    for i in {1..30}; do
-        part=$(lsblk -nrpo NAME,FSTYPE "$NBD" 2>/dev/null | awk '$2 == "ntfs" { print $1; exit }')
-        [[ -n "$part" ]] && break
-        [[ -e "${NBD}p1" ]] && { part="${NBD}p1"; break; }
-        sleep 0.1
-    done
-    if [[ -z "$part" ]]; then
-        # nbd was loaded earlier without partition support: map partition 1 via a loop device
-        start=$(sudo partx -g -o START -n 1 "$NBD" 2>/dev/null | tr -d ' ')
-        if [[ -n "$start" ]]; then
-            local lro=(); [[ "$mode" == ro ]] && lro=(-r)
-            LOOP=$(sudo losetup -f --show "${lro[@]}" -o $(( start * 512 )) "$NBD") \
-                || { release; rm -f -- "$st"; die "Could not map the partition."; }
-            part=$LOOP
-            save_state "$st"
-        else
-            part=$NBD      # no partition table: filesystem on the whole disk
+    if [[ "$kind" == iso ]]; then
+        part=$NBD          # ISO 9660 / UDF sits on the whole image (also for hybrid ISOs)
+    else
+        part=""
+        for i in {1..30}; do
+            part=$(lsblk -nrpo NAME,FSTYPE "$NBD" 2>/dev/null | awk '$2 == "ntfs" { print $1; exit }')
+            [[ -n "$part" ]] && break
+            [[ -e "${NBD}p1" ]] && { part="${NBD}p1"; break; }
+            sleep 0.1
+        done
+        if [[ -z "$part" ]]; then
+            # nbd was loaded earlier without partition support: map partition 1 via a loop device
+            start=$(sudo partx -g -o START -n 1 "$NBD" 2>/dev/null | tr -d ' ')
+            if [[ -n "$start" ]]; then
+                local lro=(); [[ "$mode" == ro ]] && lro=(-r)
+                LOOP=$(sudo losetup -f --show "${lro[@]}" -o $(( start * 512 )) "$NBD") \
+                    || { release; rm -f -- "$st"; die "Could not map the partition."; }
+                part=$LOOP
+                save_state "$st"
+            else
+                part=$NBD      # no partition table: filesystem on the whole disk
+            fi
         fi
     fi
 
     sudo mkdir -p "$MP"
     mopts="$mode,uid=$(id -u),gid=$(id -g)"
     fstype=""
-    if sudo mount -t ntfs3 -o "$mopts" "$part" "$MP" 2>/dev/null; then
+    if [[ "$kind" == iso ]]; then
+        # UDF first (game DVDs: long file names), then ISO 9660
+        for fstype in udf iso9660; do
+            sudo mount -t "$fstype" -o "$mopts" "$part" "$MP" 2>/dev/null && break
+            fstype=""
+        done
+        if [[ -z "$fstype" ]]; then
+            release; rm -f -- "$st"
+            die "Could not mount the ISO (not an ISO 9660 / UDF image?)."
+        fi
+    elif sudo mount -t ntfs3 -o "$mopts" "$part" "$MP" 2>/dev/null; then
         fstype=ntfs3
     elif command -v ntfs-3g >/dev/null && sudo ntfs-3g -o "$mopts" "$part" "$MP" 2>/dev/null; then
         fstype=ntfs-3g
@@ -346,7 +373,7 @@ mount_image() {
     echo
     echo "Mounted: $FILE"
     echo "     at: $MP   ($([[ $mode == ro ]] && echo read-only || echo read-write), $fstype)"
-    echo "Press Enter on the .vhdx again (or run: vhdx-mount -u \"$FILE\") to unmount."
+    echo "Press Enter on the image again, or F2 -> D, to unmount."
     pause
 }
 
@@ -354,7 +381,7 @@ mount_image() {
 MODE_ARG=ro
 case "${1:-}" in
     -h|--help|"")
-        sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -l|--list)
         list_mounts; exit 0 ;;
     -u|--unmount)
@@ -362,9 +389,16 @@ case "${1:-}" in
         target="$2"
         [[ -e "$target" ]] || target=$(printf '%s' "$target" | sed 's/\\//g')
         # /mnt/vhdx itself means "everything"
-        if [[ "$target" == "--all" ]] || { [[ -d "$target" ]] && [[ "$(realpath -e -- "$target")" == "$BASE" ]]; }; then
+        if [[ "$target" == "--all" ]]; then
             unmount_all; rc=$?
             pause; exit $rc
+        fi
+        if [[ -d "$target" ]]; then
+            d=$(realpath -e -- "$target")
+            if [[ "$d" == "$BASE" || "$d" == "$ISO_BASE" ]]; then
+                unmount_all "$d"; rc=$?
+                pause; exit $rc
+            fi
         fi
         if [[ -d "$target" ]]; then
             # A mounted image's folder (or anything inside one): find which image it is
@@ -377,13 +411,13 @@ case "${1:-}" in
                 if [[ "$d" == "$MP" || "$d" == "$MP"/* ]]; then found=$st; break; fi
             done
             [[ -n "$found" ]] || die "Not a mounted disk image: $d
-       Put the cursor on the .vhdx file, or on its folder under $BASE."
+       Put the cursor on the image file, or on its folder under $BASE or $ISO_BASE."
             unmount_state "$found"; rc=$?
             pause; exit $rc
         fi
         f=$(resolve_file "$target") || exit 1
         st=$(find_state "$f") || die "Not mounted by vhdx-mount: $f
-       (F2 -> U unmounts everything under $BASE.)"
+       (F2 -> U unmounts everything under $BASE and $ISO_BASE.)"
         unmount_state "$st"; rc=$?
         pause; exit $rc ;;
     --rw)
@@ -1012,6 +1046,7 @@ for HOTLIST in "$MC_DATA/hotlist" "$MC_CONF/hotlist"; do
     grep -q 'URL "/mnt"' "$HOTLIST" || echo 'ENTRY "/mnt" URL "/mnt"' >> "$HOTLIST"
     grep -qF "URL \"$HOME\"" "$HOTLIST" || echo "ENTRY \"~\" URL \"$HOME\"" >> "$HOTLIST"
     grep -q 'URL "/mnt/vhdx"' "$HOTLIST" || echo 'ENTRY "/mnt/vhdx (mounted disk images)" URL "/mnt/vhdx"' >> "$HOTLIST"
+    grep -q 'URL "/mnt/iso"' "$HOTLIST" || echo 'ENTRY "/mnt/iso (mounted ISO images)" URL "/mnt/iso"' >> "$HOTLIST"
 done
 
 # ---------- mc: extension file (add only what's missing) ----------
@@ -1081,7 +1116,13 @@ add_group() {
 # Tar archives (browse as folders)
 add_group tar "tar tar.gz tgz tar.bz2 tbz2 tar.xz txz tar.zst tzst" '%cd %p/utar://'
 # Disc images and packages
-add_group iso "iso" '%cd %p/iso9660://'
+# ISO images: Enter mounts read-only at /mnt/iso/<name>; Enter again offers to unmount
+add_group iso "iso" '~/bin/vhdx-mount %f'
+# Older versions opened ISOs as a virtual folder inside mc: switch those to mounting
+if grep -qE '^Open=%cd %p/iso9660://[[:space:]]*$' "$MC_EXT"; then
+    sed -i -E 's#^Open=%cd %p/iso9660://[[:space:]]*$#Open=~/bin/vhdx-mount %f#' "$MC_EXT"
+    echo "  updated .iso: Enter now mounts it at /mnt/iso"
+fi
 add_group deb "deb" '%cd %p/deb://'
 
 # Documents: PDF, e-books, Office, OpenDocument
@@ -1121,12 +1162,14 @@ add_menu() {   # <marker> <hotkey + title> <command>
 add_menu 'vhdx-mount --rw' \
     'M       Mount disk image read-write (.vhdx/.vhd)' '~/bin/vhdx-mount --rw %f'
 add_menu 'vhdx-mount -u %f' \
-    'D       Unmount (detach) this disk image' '~/bin/vhdx-mount -u %f'
+    'D       Unmount this disk image or ISO' '~/bin/vhdx-mount -u %f'
 add_menu 'vhdx-mount -u --all' \
-    'U       Unmount all disk images (everything in /mnt/vhdx)' '~/bin/vhdx-mount -u --all'
+    'U       Unmount all disk images and ISOs (/mnt/vhdx, /mnt/iso)' '~/bin/vhdx-mount -u --all'
 # Older U entry had its own "Press any key" (the helper now pauses itself): drop the extra one
 sed -i 's|^\([[:space:]]*~/bin/vhdx-mount -u --all\); read -rsn1 -p "Press any key\.\.\."$|\1|' "$MC_MENU"
-sed -i 's|^U       Unmount all disk images$|U       Unmount all disk images (everything in /mnt/vhdx)|' "$MC_MENU"
+# Update older menu titles (the commands themselves are unchanged)
+sed -i -E 's/^U       Unmount all disk images( \(everything in \/mnt\/vhdx\))?$/U       Unmount all disk images and ISOs (\/mnt\/vhdx, \/mnt\/iso)/' "$MC_MENU"
+sed -i 's/^D       Unmount (detach) this disk image$/D       Unmount this disk image or ISO/' "$MC_MENU"
 # Pack the folder under the cursor into <folder>.vhdx next to it (shown only on folders)
 if ! grep -qF 'vhdx_from_folder.sh' "$MC_MENU"; then
     printf '\n+ t d\nC       Create VHDX from this folder\n\t%s\n' \
