@@ -49,6 +49,7 @@ curl -fsSL https://raw.githubusercontent.com/sharicov/mc_config/main/mc_config.s
   - **C**: create a VHDX from the folder under the cursor (only shown on folders)
   - **D**: unmount the selected disk image or ISO
   - **U**: unmount everything mounted under `/mnt/vhdx` and `/mnt/iso`, wherever the cursor is
+  - **X**: extract the archive under the cursor into the other panel's folder (only shown on archives; see [Extracting archives](#extracting-archives))
   - **G**: drag the selected files into a browser (see [Uploading files from mc](#uploading-files-from-mc))
 
 ## Requirements
@@ -88,6 +89,7 @@ The script writes configuration to these locations:
 | `~/.config/mc/menu` | User menu entries |
 | `~/bin/umu-run-wrapper` | Windows executable launcher wrapper |
 | `~/bin/vhdx-mount` | VHDX/VHD mount helper |
+| `~/bin/mc-extract` | Extracts an archive in one go (F2 → X) |
 | `~/bin/vhdx_from_folder.sh` | Packs a folder into a VHDX |
 | `~/.cache/vhdx-mount/` | Records of which images are mounted where |
 
@@ -182,6 +184,17 @@ vhdx-mount -l                    # list mounted images
 - If unmounting says the image is *still in use*, close the game, and any terminal or mc panel that's inside `/mnt/vhdx/...` or `/mnt/iso/...`, then try again.
 - To skip the password prompt, you can allow passwordless `sudo` for `qemu-nbd`, `mount`, `umount`, `losetup`, `modprobe` and `ntfs-3g` in a sudoers drop-in. That's optional and up to you.
 
+## Extracting archives
+
+Pressing **Enter** on a `.rar`, `.zip`, `.7z` or tar archive opens it as a folder inside mc, which is fine for looking around or taking out a few files. For unpacking a whole archive (e.g. a game), use **F2 → X** instead:
+
+1. Open the destination folder in the **other** panel.
+2. Put the cursor on the archive and press **F2 → X**.
+
+The whole archive is extracted in one go with `7z` (tar archives with `tar`), with a progress display. If files already exist, 7z asks what to do. For multi-part archives, use it on the first part (`.part1.rar`, `.rar` or `.001`).
+
+Why not copy out of the archive view with F5? mc then extracts every file separately, which is very slow for big "solid" RAR archives. It can also fail with `EXTFS virtual file system: shell-init: error retrieving current directory`. That error means the folder mc was started in, or was last in, no longer exists, for example after it was renamed or an image was unmounted. Restarting mc fixes that error.
+
 ## Creating a VHDX from a folder
 
 Put the cursor on a folder (for example a game install) and press **F2 → C**. This entry only appears when the cursor is on a folder.
@@ -218,7 +231,7 @@ The `libretro` package group is installed by the script, but individual core pac
 - Existing Midnight Commander settings are preserved and updated in place where possible.
 - Extension entries are only added when that extension is not already handled in `mc.ext.ini`; existing entries are never replaced.
 - Existing VirusTotal, launcher and disk-image menu entries are not duplicated.
-- `~/bin/umu-run-wrapper`, `~/bin/vhdx-mount` and `~/bin/vhdx_from_folder.sh` are rewritten on every run, so re-running the script updates them.
+- `~/bin/umu-run-wrapper`, `~/bin/vhdx-mount`, `~/bin/mc-extract` and `~/bin/vhdx_from_folder.sh` are rewritten on every run, so re-running the script updates them.
 - The menu copy step starts with `/etc/mc/mc.menu` or `/usr/share/mc/mc.menu` when an existing user menu is not available.
 
 ## License

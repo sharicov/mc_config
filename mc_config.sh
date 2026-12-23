@@ -428,6 +428,63 @@ mount_image "$MODE_ARG" "$1"
 VHDX_MOUNT_END
 chmod +x "$HOME/bin/vhdx-mount"
 
+# ---------- mc-extract helper (F2 -> X) ----------
+cat > "$HOME/bin/mc-extract" << 'MC_EXTRACT_END'
+#!/bin/bash
+# mc-extract ARCHIVE TARGET_FOLDER
+# Extract a whole archive into TARGET_FOLDER in one go (used by mc's F2 -> X).
+# Much faster and more reliable than copying files out of mc's archive view,
+# which runs a separate extraction for every file.
+set -u
+
+pause() {
+    if [[ -t 0 ]]; then read -rsn1 -p "Press any key to return..." || true; echo; fi
+}
+die() { echo "ERROR: $*" >&2; pause; exit 1; }
+
+[[ $# -eq 2 ]] || die "Usage: mc-extract ARCHIVE TARGET_FOLDER"
+arc=$1; dest=$2
+# mc may pass backslash-escaped names; fall back to the unescaped form
+[[ -e "$arc" ]]  || arc=$(printf '%s' "$arc" | sed 's/\\//g')
+[[ -d "$dest" ]] || dest=$(printf '%s' "$dest" | sed 's/\\//g')
+[[ -f "$arc" ]]  || die "Not an archive file: $1"
+[[ -d "$dest" ]] || die "Target folder not found: $2
+       The other panel must show a normal folder (not an archive or network panel)."
+[[ -w "$dest" ]] || die "No permission to write to $dest"
+
+arc=$(realpath -e -- "$arc")
+dest=$(realpath -e -- "$dest")
+# Work from the target folder (also avoids "getcwd: cannot access parent directories")
+cd -- "$dest" || die "Cannot enter $dest"
+
+echo "Extracting: $(basename -- "$arc")"
+echo "        to: $dest"
+echo
+
+case "${arc,,}" in
+    *.tar|*.tar.gz|*.tgz|*.tar.bz2|*.tbz2|*.tar.xz|*.txz|*.tar.zst|*.tzst)
+        # a dot per ~20 MB so you can see it's working
+        tar -xf "$arc" -C "$dest" --checkpoint=2000 --checkpoint-action=dot
+        rc=$?; echo ;;
+    *)
+        command -v 7z >/dev/null || die "7z not found. Install it: sudo pacman -S 7zip"
+        # -bsp1: progress percentage. 7z asks before overwriting existing files.
+        7z x -bsp1 -o"$dest" -- "$arc"
+        rc=$? ;;
+esac
+
+echo
+if [[ $rc -eq 0 ]]; then
+    echo "Done."
+else
+    echo "Extraction finished with errors (exit code $rc)."
+    echo "For multi-part archives, run it on the first part (.part1.rar, .rar or .001)."
+fi
+pause
+exit $rc
+MC_EXTRACT_END
+chmod +x "$HOME/bin/mc-extract"
+
 # ---------- vhdx_from_folder.sh (pack a folder into a VHDX) ----------
 echo "[3/7] Installing vhdx_from_folder.sh"
 cat > "$HOME/bin/vhdx_from_folder.sh" << 'VHDX_FROM_FOLDER_END'
@@ -1194,6 +1251,12 @@ if ! grep -qF 'vhdx_from_folder.sh' "$MC_MENU"; then
     printf '\n+ t d\nC       Create VHDX from this folder\n\t%s\n' \
         'if [ %f = ".." ]; then echo "Put the cursor on a folder first."; else sudo ~/bin/vhdx_from_folder.sh %f; fi; read -rsn1 -p "Press any key to return..."' >> "$MC_MENU"
 fi
+# Extract the archive under the cursor into the other panel's folder (shown only on archives)
+if ! grep -qF 'mc-extract' "$MC_MENU"; then
+    printf '\n%s\nX       Extract archive to the other panel\x27s folder\n\t%s\n' \
+        '+ f *.rar | f *.RAR | f *.zip | f *.ZIP | f *.7z | f *.7Z | f *.001 | f *.tar | f *.tar.* | f *.tgz | f *.tbz2 | f *.txz | f *.tzst | f *.TAR*' \
+        '~/bin/mc-extract %f %D' >> "$MC_MENU"
+fi
 # Drag tagged files (or the file under the cursor) into a browser upload page
 add_menu 'dragon-drop' \
     'G       Drag selected files to browser (dragon-drop)' 'setsid -f dragon-drop -a -x %s >/dev/null 2>&1 </dev/null'
@@ -1232,6 +1295,7 @@ echo
 echo "---- Check ----"
 [ -x "$HOME/bin/umu-run-wrapper" ] && echo "OK wrapper" || echo "MISSING wrapper"
 [ -x "$HOME/bin/vhdx-mount" ] && echo "OK vhdx-mount" || echo "MISSING vhdx-mount"
+[ -x "$HOME/bin/mc-extract" ] && echo "OK mc-extract" || echo "MISSING mc-extract"
 [ -x "$HOME/bin/vhdx_from_folder.sh" ] && echo "OK vhdx_from_folder.sh" || echo "MISSING vhdx_from_folder.sh"
 grep -q '^\[vhdx\]' "$MC_EXT" && echo "OK mc.ext.ini [vhdx]" || echo "MISSING [vhdx]"
 command -v qemu-nbd >/dev/null && echo "OK qemu-nbd" || echo "MISSING qemu-nbd"
