@@ -1150,6 +1150,9 @@ add_group video  "mkv mp4 avi webm mov wmv flv m4v mpg mpeg"        'xdg-open %f
 add_group audio  "mp3 flac ogg opus wav m4a aac wma"                'xdg-open %f &'
 add_group torrent "torrent" 'xdg-open %f &'
 
+# Markdown: Enter opens it in mc's internal text viewer (same as F3); F4 still edits
+add_group markdown "md markdown" '%view{ascii}'
+
 # Windows .url / Linux .desktop-style internet shortcuts: open the URL in the default browser
 add_ext url .url 'xdg-open "$(grep -m1 -i "^URL=" %f | cut -d= -f2- | tr -d "\r")" &' '' nocase
 [ "$EXT_SKIPPED" -gt 0 ] && echo "  already set up (left unchanged): $EXT_SKIPPED file type(s)"

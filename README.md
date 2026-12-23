@@ -40,6 +40,7 @@ curl -fsSL https://raw.githubusercontent.com/sharicov/mc_config/main/mc_config.s
   - Tar archives (`.tar`, `.tar.gz`/`.tgz`, `.tar.bz2`, `.tar.xz`, `.tar.zst`) and `.deb` open as virtual folders.
   - PDF, e-books, Office/OpenDocument files, images, video, audio and `.torrent` files open with your default app via `xdg-open`.
   - `.url` shortcut files open their link in the default browser.
+  - `.md` / `.markdown` files open in Midnight Commander's built-in text viewer (like F3; **F4** still edits them).
   - All matching is case-insensitive. Install the apps you want as defaults (for example LibreOffice, a PDF reader, mpv); the script does not pick them for you.
 - Adds Midnight Commander user-menu entries (F2):
   - **V**: open the current file on VirusTotal using its SHA-256 hash
