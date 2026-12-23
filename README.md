@@ -213,7 +213,7 @@ The `libretro` package group is installed by the script, but individual core pac
 
 ## Behavior and safeguards
 
-- Package installation uses `--needed --noconfirm`.
+- Only packages that aren't installed yet are passed to `pacman` (with `--needed --noconfirm`), so re-running the script doesn't print a warning for every installed package. Members of the `libretro` group are checked one by one.
 - Existing Midnight Commander settings are preserved and updated in place where possible.
 - Extension entries are only added when that extension is not already handled in `mc.ext.ini`; existing entries are never replaced.
 - Existing VirusTotal, launcher and disk-image menu entries are not duplicated.

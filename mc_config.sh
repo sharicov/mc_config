@@ -1066,6 +1066,7 @@ done
 echo "[6/7] mc extension file"
 MC_EXT="$MC_CONF/mc.ext.ini"
 [ -f "$MC_EXT" ] || printf '[mc.ext.ini]\nVersion=4.0\n' > "$MC_EXT"
+EXT_SKIPPED=0
 
 # add_ext <section-name> <.ext> <open-command> [view-command] [nocase]
 # Adds a section only if the extension isn't already handled (by section name or Shell= line)
@@ -1074,7 +1075,7 @@ add_ext() {
     esc="${ext//./\\.}"
     if grep -qF "[$name]" "$MC_EXT" \
        || grep -qiE "^Shell=$esc[[:space:]]*$" "$MC_EXT"; then
-        echo "  skip $ext (already present)"
+        EXT_SKIPPED=$(( EXT_SKIPPED + 1 ))
         return
     fi
     block=$(printf '\n[%s]\nShell=%s' "$name" "$ext")
@@ -1129,13 +1130,14 @@ add_group() {
 # Tar archives (browse as folders)
 add_group tar "tar tar.gz tgz tar.bz2 tbz2 tar.xz txz tar.zst tzst" '%cd %p/utar://'
 # Disc images and packages
-# ISO images: Enter mounts read-only at /mnt/iso/<name>; Enter again offers to unmount
-add_group iso "iso" '~/bin/vhdx-mount %f'
-# Older versions opened ISOs as a virtual folder inside mc: switch those to mounting
+# ISO images: Enter mounts read-only at /mnt/iso/<name>; Enter again offers to unmount.
+# Older versions opened ISOs as a virtual folder inside mc: switch those to mounting first,
+# then add the entry only if there's none yet.
 if grep -qE '^Open=%cd %p/iso9660://[[:space:]]*$' "$MC_EXT"; then
     sed -i -E 's#^Open=%cd %p/iso9660://[[:space:]]*$#Open=~/bin/vhdx-mount %f#' "$MC_EXT"
     echo "  updated .iso: Enter now mounts it at /mnt/iso"
 fi
+add_group iso "iso" '~/bin/vhdx-mount %f'
 add_group deb "deb" '%cd %p/deb://'
 
 # Documents: PDF, e-books, Office, OpenDocument
@@ -1150,6 +1152,7 @@ add_group torrent "torrent" 'xdg-open %f &'
 
 # Windows .url / Linux .desktop-style internet shortcuts: open the URL in the default browser
 add_ext url .url 'xdg-open "$(grep -m1 -i "^URL=" %f | cut -d= -f2- | tr -d "\r")" &' '' nocase
+[ "$EXT_SKIPPED" -gt 0 ] && echo "  already set up (left unchanged): $EXT_SKIPPED file type(s)"
 
 # ---------- mc: user menu (VirusTotal, launcher, disk images) ----------
 MC_MENU="$MC_CONF/menu"
@@ -1194,9 +1197,21 @@ add_menu 'dragon-drop' \
 
 # ---------- Packages (last, non-fatal) ----------
 echo "[7/7] Installing packages"
-sudo pacman -S --needed --noconfirm libretro retroarch umu-launcher mangohud gamescope mc vulkan-tools firefox 7zip unzip xdg-utils xz zstd bzip2 \
-    qemu-img ntfs-3g psmisc rsync \
-    || echo "WARNING: pacman failed, check the package names"
+PKGS=(retroarch umu-launcher mangohud gamescope mc vulkan-tools firefox 7zip unzip xdg-utils
+      xz zstd bzip2 qemu-img ntfs-3g psmisc rsync)
+# "libretro" is a package group: list its members, so each can be checked on its own
+mapfile -t GROUP_PKGS < <(pacman -Sgq libretro 2>/dev/null)
+(( ${#GROUP_PKGS[@]} )) || echo "WARNING: package group 'libretro' not found (sync the database: sudo pacman -Sy)"
+mapfile -t PKGS < <(printf '%s\n' "${PKGS[@]}" "${GROUP_PKGS[@]}" | sort -u)
+# pacman -T prints only the packages that aren't installed yet
+mapfile -t MISSING < <(pacman -T "${PKGS[@]}" 2>/dev/null)
+if (( ${#MISSING[@]} )); then
+    echo "  installing ${#MISSING[@]} missing package(s): ${MISSING[*]}"
+    sudo pacman -S --needed --noconfirm "${MISSING[@]}" \
+        || echo "WARNING: pacman failed, check the package names"
+else
+    echo "  all ${#PKGS[@]} packages already installed"
+fi
 
 # dragon-drop is in the AUR: install it with an AUR helper if one is available
 if ! command -v dragon-drop >/dev/null; then
