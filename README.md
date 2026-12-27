@@ -20,6 +20,7 @@ curl -fsSL https://raw.githubusercontent.com/sharicov/mc_config/main/mc_config.s
   - `firefox`, `7zip`, `unzip`, `xz`, `zstd`, `bzip2`, `xdg-utils` (HTML, archives and default-app opening)
   - `qemu-img` (provides `qemu-nbd`), `ntfs-3g`, `psmisc` and `rsync` (mounting and creating VHDX/VHD images)
 - Installs `dragon-drop` from the AUR when `yay` or `paru` is available (otherwise it tells you to install it)
+- Installs common Windows runtimes into the Proton prefix with winetricks (`dotnet48`, `vcrun2010`, `vcrun2012`, `vcrun2013`, `vcrun2022`, `corefonts`), once (see [Windows runtimes](#windows-runtimes-winetricks)).
 - Configures the Midnight Commander skin as `yadt256-defbg` and disables shadows.
 - Turns on **Lynx-like motion** in the panel options: the Left arrow goes to the parent folder and Right enters a folder (when the command line is empty).
 - Turns on **Compute totals** and **Verbose operation**, so copying and moving show an overall progress bar, total size, file count and ETA (not just the current file).
@@ -215,6 +216,19 @@ Web upload pages (GitHub, Seafile, cloud drives, …) expect you to drag files i
 3. Drag from that window onto the upload area in your browser. The window closes after the drop.
 
 All tagged files are dragged together, as one drop. dragon-drop works on both X11 and Wayland. It's an AUR package: the script installs it automatically if you use `yay` or `paru`; otherwise run e.g. `yay -S dragon-drop` yourself.
+
+## Windows runtimes (winetricks)
+
+Some games won't start without .NET, the Visual C++ runtimes or the standard Windows fonts. The last setup step installs them into the Proton prefix that the `.exe` launcher uses (umu's default prefix, `~/Games/umu/umu-default`):
+
+```bash
+env GAMEID=umu-default PROTONPATH=GE-Proton umu-run winetricks -q dotnet48 vcrun2010 vcrun2012 vcrun2013 vcrun2022 corefonts
+```
+
+- It runs **once**. The first time can take 10–30 minutes, mostly for `dotnet48`. After that, later runs show `already installed`. If you change the list in the script, it runs again.
+- It needs a graphical session, because the installers open windows. Over SSH it's skipped with a note; run the script again from a terminal on your desktop.
+- If it fails, the rest of the setup still completes and it's tried again next time. Output is logged in `~/.cache/umu-winetricks.log`.
+- `MC_CONFIG_WINETRICKS=1 ./mc_config.sh` forces a re-run, and `MC_CONFIG_WINETRICKS=0 ./mc_config.sh` skips the step.
 
 ## RetroArch cores
 

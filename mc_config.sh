@@ -6,7 +6,7 @@ MC_DATA="$HOME/.local/share/mc"
 mkdir -p "$MC_CONF" "$MC_DATA" "$HOME/bin" "$HOME/.cache"
 
 # ---------- umu-run wrapper ----------
-echo "[1/7] Creating umu-run wrapper"
+echo "[1/8] Creating umu-run wrapper"
 cat > "$HOME/bin/umu-run-wrapper" << 'UMU_WRAPPER_END'
 #!/bin/bash
 LOG="$HOME/.cache/umu-run-wrapper.log"
@@ -26,7 +26,7 @@ UMU_WRAPPER_END
 chmod +x "$HOME/bin/umu-run-wrapper"
 
 # ---------- vhdx-mount helper ----------
-echo "[2/7] Creating vhdx-mount helper"
+echo "[2/8] Creating vhdx-mount helper"
 cat > "$HOME/bin/vhdx-mount" << 'VHDX_MOUNT_END'
 #!/bin/bash
 # vhdx-mount - mount VHDX/VHD disk images (NTFS) and ISO images, e.g. to run games.
@@ -486,7 +486,7 @@ MC_EXTRACT_END
 chmod +x "$HOME/bin/mc-extract"
 
 # ---------- vhdx_from_folder.sh (pack a folder into a VHDX) ----------
-echo "[3/7] Installing vhdx_from_folder.sh"
+echo "[3/8] Installing vhdx_from_folder.sh"
 cat > "$HOME/bin/vhdx_from_folder.sh" << 'VHDX_FROM_FOLDER_END'
 #!/bin/bash
 #
@@ -1076,7 +1076,7 @@ VHDX_FROM_FOLDER_END
 chmod +x "$HOME/bin/vhdx_from_folder.sh"
 
 # ---------- mc: skin + shadows ----------
-echo "[4/7] mc skin and shadows"
+echo "[4/8] mc skin and shadows"
 MC_INI="$MC_CONF/ini"
 [ -f "$MC_INI" ] || printf '[Midnight-Commander]\n' > "$MC_INI"
 grep -q '^\[Midnight-Commander\]' "$MC_INI" || sed -i '1i [Midnight-Commander]' "$MC_INI"
@@ -1110,7 +1110,7 @@ ls /usr/share/mc/skins/ 2>/dev/null | grep -q '^yadt256-defbg' \
     || echo "WARNING: skin yadt256-defbg not found, check: ls /usr/share/mc/skins/ | grep yadt"
 
 # ---------- mc: hotlist ----------
-echo "[5/7] mc hotlist"
+echo "[5/8] mc hotlist"
 for HOTLIST in "$MC_DATA/hotlist" "$MC_CONF/hotlist"; do
     touch "$HOTLIST"
     grep -q 'URL "/mnt"' "$HOTLIST" || echo 'ENTRY "/mnt" URL "/mnt"' >> "$HOTLIST"
@@ -1120,7 +1120,7 @@ for HOTLIST in "$MC_DATA/hotlist" "$MC_CONF/hotlist"; do
 done
 
 # ---------- mc: extension file (add only what's missing) ----------
-echo "[6/7] mc extension file"
+echo "[6/8] mc extension file"
 MC_EXT="$MC_CONF/mc.ext.ini"
 [ -f "$MC_EXT" ] || printf '[mc.ext.ini]\nVersion=4.0\n' > "$MC_EXT"
 EXT_SKIPPED=0
@@ -1262,7 +1262,7 @@ add_menu 'dragon-drop' \
     'G       Drag selected files to browser (dragon-drop)' 'setsid -f dragon-drop -a -x %s >/dev/null 2>&1 </dev/null'
 
 # ---------- Packages (last, non-fatal) ----------
-echo "[7/7] Installing packages"
+echo "[7/8] Installing packages"
 PKGS=(retroarch umu-launcher mangohud gamescope mc vulkan-tools firefox 7zip unzip xdg-utils
       xz zstd bzip2 qemu-img ntfs-3g psmisc rsync)
 # "libretro" is a package group: list its members, so each can be checked on its own
@@ -1290,6 +1290,40 @@ if ! command -v dragon-drop >/dev/null; then
     fi
 fi
 
+# ---------- Windows runtimes in the Proton prefix (winetricks) ----------
+# Some games need .NET, Visual C++ runtimes or core fonts. They go into the prefix that
+# umu-run-wrapper uses (GAMEID=umu-default -> ~/Games/umu/umu-default).
+# Runs once; it runs again only if the list below changes.
+#   MC_CONFIG_WINETRICKS=1 ./mc_config.sh   force a re-run
+#   MC_CONFIG_WINETRICKS=0 ./mc_config.sh   skip this step
+echo "[8/8] Windows runtimes in the Proton prefix (winetricks)"
+WT_VERBS="dotnet48 vcrun2010 vcrun2012 vcrun2013 vcrun2022 corefonts"
+WT_PREFIX="${WINEPREFIX:-$HOME/Games/umu/umu-default}"
+WT_MARK="$WT_PREFIX/.mc_config_winetricks"
+WT_LOG="$HOME/.cache/umu-winetricks.log"
+WT_MODE="${MC_CONFIG_WINETRICKS:-auto}"
+if [ "$WT_MODE" = 0 ]; then
+    echo "  skipped (MC_CONFIG_WINETRICKS=0)"
+elif [ "$WT_MODE" != 1 ] && [ -f "$WT_MARK" ] && [ "$(cat "$WT_MARK")" = "$WT_VERBS" ]; then
+    echo "  already installed: $WT_VERBS"
+elif ! command -v umu-run >/dev/null; then
+    echo "  skipped: umu-run not found"
+elif [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+    echo "  skipped: the installers need a graphical session. Run the script again from a terminal on your desktop."
+else
+    echo "  installing: $WT_VERBS"
+    echo "  This can take 10-30 minutes the first time (dotnet48 is slow). Log: $WT_LOG"
+    echo "=== $(date) : winetricks -q $WT_VERBS" >> "$WT_LOG"
+    # shellcheck disable=SC2086
+    env GAMEID=umu-default PROTONPATH=GE-Proton umu-run winetricks -q $WT_VERBS 2>&1 | tee -a "$WT_LOG"
+    if [ "${PIPESTATUS[0]}" -eq 0 ]; then
+        mkdir -p "$WT_PREFIX" && echo "$WT_VERBS" > "$WT_MARK"
+        echo "  runtimes installed"
+    else
+        echo "  WARNING: winetricks failed (see $WT_LOG); it will be tried again next time"
+    fi
+fi
+
 # ---------- Verify ----------
 echo
 echo "---- Check ----"
@@ -1304,5 +1338,6 @@ command -v umu-run >/dev/null && echo "OK umu-run" || echo "MISSING umu-run"
 command -v gamescope >/dev/null && echo "OK gamescope" || echo "MISSING gamescope"
 command -v mangohud >/dev/null && echo "OK mangohud" || echo "MISSING mangohud"
 command -v dragon-drop >/dev/null && echo "OK dragon-drop" || echo "MISSING dragon-drop (AUR)"
+[ -f "$WT_MARK" ] && [ "$(cat "$WT_MARK")" = "$WT_VERBS" ] && echo "OK winetricks runtimes" || echo "MISSING winetricks runtimes (see step 8)"
 echo "mc version: $(mc --version | head -n1)"
 echo "Done. Fully quit mc (F10) and start it again."
