@@ -16,23 +16,23 @@ curl -fsSL https://raw.githubusercontent.com/sharicov/mc_config/main/mc_config.s
   - `umu-launcher`
   - `mangohud`
   - `gamescope`
-  - `vulkan-tools`
+  - `vulkan-tools`, `xorg-xrandr` (detecting the monitor resolution for Gamescope)
   - `firefox`, `7zip`, `unzip`, `xz`, `zstd`, `bzip2`, `xdg-utils` (HTML, archives and default-app opening)
   - `qemu-img` (provides `qemu-nbd`), `ntfs-3g`, `psmisc` and `rsync` (mounting and creating VHDX/VHD images)
 - Installs `dragon-drop` from the AUR when `yay` or `paru` is available (otherwise it tells you to install it)
-- Installs common Windows runtimes into the Proton prefix with winetricks (`dotnet48`, `vcrun2010`, `vcrun2012`, `vcrun2013`, `vcrun2022`, `corefonts`), once (see [Windows runtimes](#windows-runtimes-winetricks)).
+- Installs common Windows runtimes into the shared Proton prefix with winetricks (`dotnet48`, `vcrun2010`, `vcrun2012`, `vcrun2013`, `vcrun2022`, `corefonts`), once.
 - Configures the Midnight Commander skin as `yadt256-defbg` and disables shadows.
 - Turns on **Lynx-like motion** in the panel options: the Left arrow goes to the parent folder and Right enters a folder (when the command line is empty).
 - Turns on **Compute totals** and **Verbose operation**, so copying and moving show an overall progress bar, total size, file count and ETA (not just the current file).
 - Adds `/mnt`, `/mnt/vhdx` (mounted disk images), `/mnt/iso` (mounted ISO images) and the current user's home directory to the Midnight Commander directory hotlist.
 - Creates `~/bin/umu-run-wrapper`, a helper that:
   - Removes backslashes Midnight Commander uses to escape spaces and other characters.
-  - Runs the selected executable with GE-Proton through `umu-run`.
+  - Runs the selected executable with GE-Proton through `umu-run`, in the one Wine prefix all games share (see [Shared prefix](#shared-prefix-and-windows-runtimes)).
   - Displays MangoHud while the game is running.
 - Creates `~/bin/vhdx-mount`, a helper that mounts `.vhdx` / `.vhd` disk images and `.iso` images (see [Disk images](#disk-images-vhdx--vhd--iso)).
 - Installs `~/bin/vhdx_from_folder.sh`, which packs a folder into a VHDX (see [Creating a VHDX from a folder](#creating-a-vhdx-from-a-folder)).
 - Adds custom Midnight Commander executable associations:
-  - `.exe` files open through Gamescope in forced 4K (`3840x2160`) and `umu-run-wrapper`.
+  - `.exe` files open fullscreen in Gamescope at your monitor's resolution, through `umu-run-wrapper`.
   - `.vhdx` / `.vhd` disk images and `.iso` images are mounted with `vhdx-mount` (pressing Enter again offers to unmount).
   - `.pce` PC Engine ROMs open with the RetroArch Mednafen PCE core.
   - `.cdi` Dreamcast ROMs open with the RetroArch Flycast core.
@@ -89,38 +89,73 @@ The script writes configuration to these locations:
 | `~/.config/mc/mc.ext.ini` | File associations |
 | `~/.config/mc/menu` | User menu entries |
 | `~/bin/umu-run-wrapper` | Windows executable launcher wrapper |
+| `~/bin/umu-gamescope` | Starts a game in Gamescope at the monitor's resolution |
+| `~/.config/umu-gamescope.conf` | Optional: your own Gamescope resolution / options (you create it) |
+| `~/Games/umu/umu-default/` | The Wine prefix all games share (runtimes, saves, settings) |
 | `~/bin/vhdx-mount` | VHDX/VHD mount helper |
 | `~/bin/mc-extract` | Extracts an archive in one go (F2 → X) |
 | `~/bin/vhdx_from_folder.sh` | Packs a folder into a VHDX |
 | `~/.cache/vhdx-mount/` | Records of which images are mounted where |
 
-## Customizing the 4K launcher
+## Gamescope resolution
 
-The `.exe` Gamescope command uses:
+Pressing **Enter** on an `.exe` (or **F2 → W**) runs `~/bin/umu-gamescope`. It starts the game fullscreen in Gamescope at the resolution of the monitor you play on, detected at every start:
 
-```text
--W 3840 -H 2160 -f
+- **Hyprland:** the monitor with the mouse pointer (Hyprland's focused monitor, where the game window opens) is read with `hyprctl`. It picks the right one automatically, without asking.
+
+On other desktops, monitors are read with `xrandr`:
+
+- **One monitor**, or several with the same resolution: that resolution is used, without asking.
+- **Monitors with different resolutions** (e.g. a laptop panel plus a 4K screen): you're asked which one. Under Wayland there's no reliable "primary" monitor, so the script can't guess it.
+  ```
+  Which monitor? (Enter = 2, continues in 5 s)
+    1) eDP-1      1920x1080
+    2) DP-1       3840x2160   <- last used
+  ```
+  Your choice is remembered for each combination of monitors (in `~/.config/umu-gamescope.monitors`), so with the same setup you just press Enter, or wait 5 seconds.
+  The game window always opens on the monitor where the **mouse pointer** is, so pick that one, or move the pointer there before the game starts. Most Wayland desktops (e.g. COSMIC) don't let scripts read the pointer position; Hyprland is the exception. If they don't match, Gamescope still fills the screen, with the picture scaled.
+- If detection fails, 1920×1080 is used.
+
+To always use a fixed resolution (no detection, no question) or add Gamescope options, create `~/.config/umu-gamescope.conf`:
+
+```bash
+GAMESCOPE_SIZE=2560x1440     # fixed output resolution
+GAMESCOPE_ARGS="-r 60"       # extra gamescope options, e.g. a 60 fps limit
+GAMESCOPE_HDR=0              # force HDR off (0) or on (1); normally automatic, see below
+GAMESCOPE_WSI=0              # force gamescope's Vulkan layer off (0) or on (1); normally automatic
 ```
 
-To use a different resolution or window mode, edit the `[exe]` section of `~/.config/mc/mc.ext.ini`:
+**gamescope's Vulkan layer (WSI) is chosen automatically per PC:**
 
-```ini
-[exe]
-Shell=.exe
-Open=setsid -f gamescope -W 3840 -H 2160 -f -- ~/bin/umu-run-wrapper %f >>~/.cache/gamescope.log 2>&1 </dev/null
-```
+- **NVIDIA GPU:** off (`ENABLE_GAMESCOPE_WSI=0`). With it on, games crash right after their window appears: the screen goes black and the game closes, with `launch: Primary child shut down!` in `gamescope.log`. Games still run inside Gamescope, through XWayland.
+- **AMD / Intel GPU:** on, because HDR needs it.
 
-`setsid -f` starts the game fully detached from mc, so Gamescope and umu messages don't cover the mc panels, and the game keeps running even if you quit mc. Messages are written to log files instead:
+The same setup can therefore be used on different PCs. `gamescope.log` records `(WSI=0)` or `(WSI=1)` for every start.
 
-- `~/.cache/gamescope.log`: Gamescope output
+### HDR (automatic)
+
+HDR is turned on automatically when both of these are true:
+
+- the GPU allows it: AMD or Intel, where the Vulkan layer is on (not NVIDIA, see above);
+- the monitor the game opens on reports HDR10 (or HLG) in its EDID, the capability data every monitor sends.
+
+Games then start with `gamescope --hdr-enabled`, and DXVK / Proton offer HDR to the game (`DXVK_HDR=1`, `PROTON_ENABLE_HDR=1`). The launcher shows `HDR on (DP-1 supports HDR)`. On monitors without HDR, nothing changes and nothing is shown.
+
+- Hyprland 0.55 and newer switches the monitor to HDR by itself while an HDR game is fullscreen. On older versions, or other desktops, enable HDR for the monitor in the desktop settings.
+- Turn HDR on in the game's own options too, if it has them.
+- To force it, put `GAMESCOPE_HDR=0` (always off) or `GAMESCOPE_HDR=1` (always on, except on NVIDIA) in `~/.config/umu-gamescope.conf`.
+- The EDID check uses Python (installed with umu-launcher).
+
+Don't set a resolution above your monitor's: the game then renders more pixels than the screen can show, which costs performance, and some games (e.g. Unreal Engine games) crash at startup.
+
+Games start fully detached from mc (`setsid -f`), so Gamescope and umu messages don't cover the mc panels, and a game keeps running even if you quit mc. Messages are written to log files instead:
+
+- `~/.cache/gamescope.log`: Gamescope output, including the resolution used
 - `~/.cache/umu-run-wrapper.log`: umu / Proton output (check here if a game doesn't start)
 
-Re-running the script upgrades an `[exe]` entry and **W** menu entry from older versions to this form, keeping your resolution options.
+To test a game without Gamescope, run it directly: `env GAMEID=umu-default PROTONPATH=GE-Proton umu-run "/path/to/Game.exe"`.
 
-Examples:
-
-- `-W 1920 -H 1080` for 1080p
-- Remove `-f` for windowed mode
+Re-running the script upgrades `.exe` entries and the **W** menu entry from older versions (fixed 4K) to this launcher.
 
 ## Disk images (VHDX / VHD / ISO)
 
@@ -217,9 +252,13 @@ Web upload pages (GitHub, Seafile, cloud drives, …) expect you to drag files i
 
 All tagged files are dragged together, as one drop. dragon-drop works on both X11 and Wayland. It's an AUR package: the script installs it automatically if you use `yay` or `paru`; otherwise run e.g. `yay -S dragon-drop` yourself.
 
-## Windows runtimes (winetricks)
+## Shared prefix and Windows runtimes
 
-Some games won't start without .NET, the Visual C++ runtimes or the standard Windows fonts. The last setup step installs them into the Proton prefix that the `.exe` launcher uses (umu's default prefix, `~/Games/umu/umu-default`):
+All games run in **one shared Wine prefix**, `~/Games/umu/umu-default`, always with GE-Proton. The Windows runtimes are installed there once, and saves that games keep "in Windows" are all in one place: `~/Games/umu/umu-default/pfx/drive_c/users/steamuser/` (usually under `Documents`, `AppData/Local` or `AppData/Roaming`).
+
+### Windows runtimes (winetricks)
+
+Some games won't start without .NET, the Visual C++ runtimes or the standard Windows fonts. The last setup step installs them into the shared prefix:
 
 ```bash
 env GAMEID=umu-default PROTONPATH=GE-Proton umu-run winetricks -q dotnet48 vcrun2010 vcrun2012 vcrun2013 vcrun2022 corefonts
@@ -229,6 +268,16 @@ env GAMEID=umu-default PROTONPATH=GE-Proton umu-run winetricks -q dotnet48 vcrun
 - It needs a graphical session, because the installers open windows. Over SSH it's skipped with a note; run the script again from a terminal on your desktop.
 - If it fails, the rest of the setup still completes and it's tried again next time. Output is logged in `~/.cache/umu-winetricks.log`.
 - `MC_CONFIG_WINETRICKS=1 ./mc_config.sh` forces a re-run, and `MC_CONFIG_WINETRICKS=0 ./mc_config.sh` skips the step.
+
+### Keeping the shared prefix healthy
+
+- **Always use GE-Proton with this prefix.** The launcher does this for you. When you run `umu-run` by hand, set it too: `PROTONPATH=GE-Proton umu-run …`. Without `PROTONPATH`, umu uses UMU-Proton, and switching the prefix between Proton builds can break installed runtimes, especially .NET.
+- If a .NET game suddenly fails with "This application could not be started" (a Microsoft page opens), rebuild the prefix and keep your saves:
+  ```bash
+  mv ~/Games/umu/umu-default ~/Games/umu/umu-default.old
+  MC_CONFIG_WINETRICKS=1 ./mc_config.sh
+  cp -a ~/Games/umu/umu-default.old/pfx/drive_c/users/steamuser/. ~/Games/umu/umu-default/pfx/drive_c/users/steamuser/
+  ```
 
 ## RetroArch cores
 
@@ -245,7 +294,7 @@ The `libretro` package group is installed by the script, but individual core pac
 - Existing Midnight Commander settings are preserved and updated in place where possible.
 - Extension entries are only added when that extension is not already handled in `mc.ext.ini`; existing entries are never replaced.
 - Existing VirusTotal, launcher and disk-image menu entries are not duplicated.
-- `~/bin/umu-run-wrapper`, `~/bin/vhdx-mount`, `~/bin/mc-extract` and `~/bin/vhdx_from_folder.sh` are rewritten on every run, so re-running the script updates them.
+- `~/bin/umu-run-wrapper`, `~/bin/umu-gamescope`, `~/bin/vhdx-mount`, `~/bin/mc-extract` and `~/bin/vhdx_from_folder.sh` are rewritten on every run, so re-running the script updates them.
 - The menu copy step starts with `/etc/mc/mc.menu` or `/usr/share/mc/mc.menu` when an existing user menu is not available.
 
 ## License

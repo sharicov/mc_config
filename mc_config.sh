@@ -17,6 +17,10 @@ echo "=== $(date) : $*"
 CLEAN_PATH=$(echo "$1" | sed 's/\\//g')
 CLEAN_PATH=$(realpath "$CLEAN_PATH")
 
+# All games share one prefix (~/Games/umu/umu-default): runtimes are installed once
+# and all saves are in one place. Always GE-Proton: opening the prefix with another
+# Proton version (e.g. UMU-Proton, when PROTONPATH isn't set) can break installed runtimes.
+export GAMEID=umu-default
 export PROTONPATH=GE-Proton
 export PRESSURE_VESSEL_FILESYSTEMS_RW=/mnt
 cd "$(dirname "$CLEAN_PATH")" || exit 1
@@ -24,6 +28,158 @@ cd "$(dirname "$CLEAN_PATH")" || exit 1
 exec mangohud umu-run "$CLEAN_PATH"
 UMU_WRAPPER_END
 chmod +x "$HOME/bin/umu-run-wrapper"
+
+# gamescope launcher: fullscreen at the right monitor's resolution (asks when monitors differ)
+cat > "$HOME/bin/umu-gamescope" << 'UMU_GAMESCOPE_END'
+#!/bin/bash
+# umu-gamescope GAME.exe
+# Start a Windows game fullscreen in gamescope at the right monitor's resolution, through
+# umu-run-wrapper. Used by mc's Enter on .exe files and F2 -> W.
+#
+# Monitor detection:
+#   - Hyprland: the focused monitor (the one with the mouse pointer, where the game window
+#     will open) is read with hyprctl, no question asked
+#   Otherwise, monitors are read with xrandr:
+#   - one monitor, or all monitors with the same resolution: that resolution is used
+#   - monitors with different resolutions: you're asked which one (Enter = the one you
+#     picked last time for this combination of monitors; continues on its own after 5 s).
+#     The game window opens on the monitor where the mouse pointer is. Wayland (COSMIC)
+#     doesn't let scripts read the pointer position, so it can't be detected.
+#
+# To always use a fixed resolution, or to add gamescope options, create
+# ~/.config/umu-gamescope.conf, e.g.:
+#   GAMESCOPE_SIZE=2560x1440          # fixed output size (no detection, no question)
+#   GAMESCOPE_ARGS="-r 60"            # extra gamescope options (here: 60 fps limit)
+#   GAMESCOPE_HDR=0 or 1              # force HDR off / on (default: auto, see below)
+#   GAMESCOPE_WSI=0 or 1              # force gamescope's Vulkan layer off / on
+#
+# gamescope's Vulkan layer (WSI) is chosen automatically: off on PCs with an NVIDIA GPU,
+# where it makes games crash right after their window appears; on otherwise (AMD, Intel),
+# where HDR needs it. With the layer off, games still run inside gamescope (through XWayland).
+#
+# HDR is turned on automatically when the layer is on and the monitor the game opens on
+# reports HDR10 in its EDID. On other monitors it stays off.
+# Output goes to ~/.cache/gamescope.log (gamescope) and ~/.cache/umu-run-wrapper.log (game).
+
+LOG="$HOME/.cache/gamescope.log"
+CONF="$HOME/.config/umu-gamescope.conf"
+CHOICES="$HOME/.config/umu-gamescope.monitors"     # remembered choice per monitor setup
+GAMESCOPE_SIZE=""; GAMESCOPE_ARGS=""; GAMESCOPE_WSI=auto; GAMESCOPE_HDR=auto
+DRM="${UMU_DRM_SYS:-/sys/class/drm}"
+mon=""      # name of the monitor the game will open on (e.g. DP-1), if known
+# shellcheck disable=SC1090
+[[ -f "$CONF" ]] && source "$CONF"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$CHOICES")"
+
+game="$1"
+[[ -e "$game" ]] || game=$(printf '%s' "$game" | sed 's/\\//g')    # mc-escaped names
+
+size=$GAMESCOPE_SIZE
+# Hyprland: use the focused monitor ("Monitor NAME (ID n):" / "<tab>WxH@rate at X,Y" / "focused: yes")
+if [[ -z "$size" && -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && command -v hyprctl >/dev/null; then
+    read -r hmon size < <(hyprctl monitors 2>/dev/null | awk '
+        /^Monitor / { name = $2 }
+        /^[ \t]+[0-9]+x[0-9]+@/ { split($1, a, "@"); res[name] = a[1] }
+        /focused: yes/ { f = name }
+        END { if (f != "") print f, res[f] }')
+    [[ -n "$size" ]] && { mon=$hmon; echo "Using ${hmon} (${size}), the monitor with the mouse pointer"; }
+fi
+if [[ -z "$size" ]] && command -v xrandr >/dev/null; then
+    # "eDP-1 1920x1080" for every active monitor ("NAME connected [primary] WxH+X+Y ...")
+    mapfile -t mons < <(xrandr --current 2>/dev/null |
+        sed -nE 's/^([^ ]+) connected (primary )?([0-9]+x[0-9]+)\+.*/\1 \3/p')
+    sizes=$(printf '%s\n' "${mons[@]}" | awk 'NF { print $2 }' | sort -u)
+
+    if (( ${#mons[@]} == 1 )) || [[ -n "$sizes" && $(wc -l <<<"$sizes") -eq 1 ]]; then
+        size=$(head -n1 <<<"$sizes")
+        (( ${#mons[@]} == 1 )) && mon=${mons[0]%% *}
+    elif (( ${#mons[@]} > 1 )); then
+        key=$(printf '%s\n' "${mons[@]}" | sort | paste -sd'|')
+        last=$(awk -F'\t' -v k="$key" '$1 == k { print $2 }' "$CHOICES" 2>/dev/null | tail -n1)
+        def=1
+        for i in "${!mons[@]}"; do [[ "${mons[$i]%% *}" == "$last" ]] && def=$(( i + 1 )); done
+        pick=""
+        if [[ -t 0 && -t 1 ]]; then
+            echo "Which monitor will you play on? (Enter = $def, continues in 5 s)"
+            echo "The game opens on the monitor where the MOUSE POINTER is, so leave it there."
+            for i in "${!mons[@]}"; do
+                printf '  %d) %-10s %s%s\n' $(( i + 1 )) ${mons[$i]} "$([[ $(( i + 1 )) == "$def" && -n "$last" ]] && echo '   <- last used')"
+            done
+            read -r -t 5 -n 1 pick; echo
+        fi
+        [[ "$pick" =~ ^[0-9]$ ]] && (( pick >= 1 && pick <= ${#mons[@]} )) || pick=$def
+        chosen=${mons[$(( pick - 1 ))]}
+        size=${chosen#* }
+        # remember the choice for this combination of monitors
+        { grep -vF "$key"$'\t' "$CHOICES" 2>/dev/null; printf '%s\t%s\n' "$key" "${chosen%% *}"; } > "$CHOICES.tmp" \
+            && mv "$CHOICES.tmp" "$CHOICES"
+        mon=${chosen%% *}
+        echo "Using ${mon} (${size}). Keep the mouse pointer on that monitor."
+    fi
+fi
+[[ "$size" =~ ^[0-9]+x[0-9]+$ ]] || size=1920x1080     # fallback if detection fails
+
+# Vulkan layer: off with NVIDIA (PCI vendor 0x10de), on with AMD/Intel
+has_nvidia() { grep -qsx 0x10de "$DRM"/card*/device/vendor; }
+if [[ "$GAMESCOPE_WSI" != 0 && "$GAMESCOPE_WSI" != 1 ]]; then
+    if has_nvidia; then GAMESCOPE_WSI=0; else GAMESCOPE_WSI=1; fi
+fi
+
+# Does a monitor report HDR10 / HLG? Reads its EDID: a CTA-861 extension block with an
+# "HDR static metadata" data block (extended tag 6) listing the PQ (ST 2084) or HLG curve.
+monitor_has_hdr() {
+    local f
+    for f in "$DRM"/card*-"$1"/edid; do
+        [[ -s "$f" ]] || continue
+        python3 - "$f" <<'PY' && return 0
+import sys
+d = open(sys.argv[1], 'rb').read()
+for i in range(128, len(d) - 127, 128):
+    b = d[i:i + 128]
+    if b[0] != 0x02:                       # CTA-861 extension
+        continue
+    p, end = 4, min(b[2], 127)
+    while p < end:
+        tag, ln = b[p] >> 5, b[p] & 31
+        if tag == 7 and ln >= 2 and b[p + 1] == 6 and b[p + 2] & 0x0C:   # PQ or HLG
+            sys.exit(0)
+        p += 1 + ln
+sys.exit(1)
+PY
+    done
+    return 1
+}
+
+# HDR: needs the Vulkan layer; then DXVK / Proton offer HDR to the game, and Hyprland
+# switches the monitor to HDR while the game is fullscreen
+hdr_args=(); hdr_env=()
+if [[ "$GAMESCOPE_HDR" != 0 && "$GAMESCOPE_HDR" != 1 ]]; then
+    GAMESCOPE_HDR=0
+    if [[ "$GAMESCOPE_WSI" == 1 && -n "$mon" ]] && command -v python3 >/dev/null && monitor_has_hdr "$mon"; then
+        GAMESCOPE_HDR=1
+    fi
+fi
+if [[ "$GAMESCOPE_HDR" == 1 ]]; then
+    if [[ "$GAMESCOPE_WSI" == 0 ]]; then
+        echo "HDR is off: it needs gamescope's Vulkan layer, which is off on this PC (NVIDIA)."
+    else
+        hdr_args=(--hdr-enabled)
+        hdr_env=(DXVK_HDR=1 PROTON_ENABLE_HDR=1)
+        echo "HDR on${mon:+ (${mon} supports HDR)}"
+    fi
+fi
+
+echo "=== $(date) : gamescope ${size} ${hdr_args[*]} ${GAMESCOPE_ARGS} (WSI=${GAMESCOPE_WSI}) : $game" >> "$LOG"
+# Start detached from mc's terminal: no messages over the panels, and the game keeps
+# running if mc is closed
+# shellcheck disable=SC2086
+setsid -f gamescope -W "${size%x*}" -H "${size#*x}" -f "${hdr_args[@]}" $GAMESCOPE_ARGS -- \
+    env ENABLE_GAMESCOPE_WSI="$GAMESCOPE_WSI" "${hdr_env[@]}" "$HOME/bin/umu-run-wrapper" "$game" >>"$LOG" 2>&1 </dev/null
+UMU_GAMESCOPE_END
+chmod +x "$HOME/bin/umu-gamescope"
+
+# Remove helpers from a short-lived per-game-prefix version, if present
+rm -f "$HOME/bin/umu-game-prefix" "$HOME/bin/umu-game-runtimes"
 
 # ---------- vhdx-mount helper ----------
 echo "[2/8] Creating vhdx-mount helper"
@@ -1153,13 +1309,14 @@ add_ext() {
 # Windows games
 # setsid -f: detached from mc's terminal, so output doesn't cover the panels
 # (it goes to ~/.cache/gamescope.log) and the game keeps running if mc is closed
-add_ext exe         .exe  'setsid -f gamescope -W 3840 -H 2160 -f -- ~/bin/umu-run-wrapper %f >>~/.cache/gamescope.log 2>&1 </dev/null' '' nocase
+add_ext exe         .exe  '~/bin/umu-gamescope %f' '' nocase
 
-# Upgrade launcher entries from older versions of this script, in every section
-# (e.g. [exe] and [exe-upper]); your gamescope options are kept
-if grep -E '^Open=\(.*umu-run-wrapper.*&\)[[:space:]]*$' "$MC_EXT" | grep -qv setsid; then
-    sed -i -E '/^Open=.*umu-run-wrapper/{/setsid/!s#^Open=\((.*) &\)[[:space:]]*$#Open=setsid -f \1 >>~/.cache/gamescope.log 2>\&1 </dev/null#}' "$MC_EXT"
-    echo "  updated .exe launcher(s): output no longer covers mc"
+# Upgrade .exe launchers from older versions (fixed 4K gamescope, or the detached
+# umu-gamescope call) in any section, e.g. [exe] and [exe-upper]. umu-gamescope now runs in
+# mc's terminal so it can ask which monitor to use; it detaches the game itself.
+if grep -qE '^Open=(.*gamescope .*umu-run-wrapper|setsid -f ~/bin/umu-gamescope)' "$MC_EXT"; then
+    sed -i -E 's#^Open=(.*gamescope .*umu-run-wrapper|setsid -f ~/bin/umu-gamescope).*$#Open=~/bin/umu-gamescope %f#' "$MC_EXT"
+    echo "  updated .exe launcher(s): gamescope uses the right monitor's resolution"
 fi
 # Virtual disks: Enter mounts read-only at /mnt/vhdx/<name>; Enter again offers to unmount
 add_ext vhdx        .vhdx '~/bin/vhdx-mount %f' '' nocase
@@ -1225,11 +1382,21 @@ fi
 if ! grep -q 'virustotal.com' "$MC_MENU"; then
     printf '\nV       Open current file on VirusTotal\n\txdg-open "https://www.virustotal.com/gui/file/$(sha256sum %%f | cut -d" " -f1)" &\n' >> "$MC_MENU"
 fi
-if ! grep -q 'umu-run-wrapper' "$MC_MENU"; then
-    printf '\nW       Run .exe with gamescope + umu\n\tsetsid -f gamescope -W 3840 -H 2160 -f -- ~/bin/umu-run-wrapper %%f >>~/.cache/gamescope.log 2>&1 </dev/null\n' >> "$MC_MENU"
+if ! grep -qE 'umu-run-wrapper|umu-gamescope' "$MC_MENU"; then
+    printf '\nW       Run .exe with gamescope + umu\n\t%s\n' '~/bin/umu-gamescope %f' >> "$MC_MENU"
 fi
-# Upgrade the W entry from older versions (keeps your gamescope options)
-sed -i -E '/umu-run-wrapper/{/setsid/!s#^([[:space:]]+)(gamescope .*umu-run-wrapper %f)[[:space:]]*&[[:space:]]*$#\1setsid -f \2 >>~/.cache/gamescope.log 2>\&1 </dev/null#}' "$MC_MENU"
+# Earlier versions could add the W entry more than once: keep only the first one
+if [ "$(grep -c '^W       Run .exe with gamescope' "$MC_MENU")" -gt 1 ]; then
+    awk '
+        /^W       Run \.exe with gamescope/ { if (seen++) { skip = 1; next } }
+        skip && /^[ \t]/ { next }
+        skip && /^$/ { skip = 0; next }
+        { skip = 0; print }
+    ' "$MC_MENU" > "$MC_MENU.tmp" && mv "$MC_MENU.tmp" "$MC_MENU"
+    echo "  removed duplicate W menu entries"
+fi
+# Upgrade the W entry from older versions to the current umu-gamescope call
+sed -i -E 's#^([[:space:]]+)(.*gamescope .*umu-run-wrapper|setsid -f ~/bin/umu-gamescope).*$#\1~/bin/umu-gamescope %f#' "$MC_MENU"
 # Disk images: each entry is checked separately, so re-running adds only what's missing
 add_menu() {   # <marker> <hotkey + title> <command>
     grep -qF -- "$1" "$MC_MENU" && return
@@ -1251,6 +1418,15 @@ if ! grep -qF 'vhdx_from_folder.sh' "$MC_MENU"; then
     printf '\n+ t d\nC       Create VHDX from this folder\n\t%s\n' \
         'if [ %f = ".." ]; then echo "Put the cursor on a folder first."; else sudo ~/bin/vhdx_from_folder.sh %f; fi; read -rsn1 -p "Press any key to return..."' >> "$MC_MENU"
 fi
+# Remove the per-game "R" entry from a short-lived version, if present
+if grep -qF 'umu-game-runtimes' "$MC_MENU"; then
+    awk '
+        /^\+ f \*\.exe/ { held = $0; next }
+        /^R  .*winetricks/ { drop = 1; held = ""; next }
+        drop && /^[ \t]/ { next }
+        { drop = 0; if (held != "") { print held; held = "" } print }
+    ' "$MC_MENU" > "$MC_MENU.tmp" && mv "$MC_MENU.tmp" "$MC_MENU"
+fi
 # Extract the archive under the cursor into the other panel's folder (shown only on archives)
 if ! grep -qF 'mc-extract' "$MC_MENU"; then
     printf '\n%s\nX       Extract archive to the other panel\x27s folder\n\t%s\n' \
@@ -1264,7 +1440,7 @@ add_menu 'dragon-drop' \
 # ---------- Packages (last, non-fatal) ----------
 echo "[7/8] Installing packages"
 PKGS=(retroarch umu-launcher mangohud gamescope mc vulkan-tools firefox 7zip unzip xdg-utils
-      xz zstd bzip2 qemu-img ntfs-3g psmisc rsync)
+      xz zstd bzip2 qemu-img ntfs-3g psmisc rsync xorg-xrandr python)
 # "libretro" is a package group: list its members, so each can be checked on its own
 mapfile -t GROUP_PKGS < <(pacman -Sgq libretro 2>/dev/null)
 (( ${#GROUP_PKGS[@]} )) || echo "WARNING: package group 'libretro' not found (sync the database: sudo pacman -Sy)"
@@ -1290,15 +1466,15 @@ if ! command -v dragon-drop >/dev/null; then
     fi
 fi
 
-# ---------- Windows runtimes in the Proton prefix (winetricks) ----------
-# Some games need .NET, Visual C++ runtimes or core fonts. They go into the prefix that
-# umu-run-wrapper uses (GAMEID=umu-default -> ~/Games/umu/umu-default).
+# ---------- Windows runtimes in the shared Proton prefix (winetricks) ----------
+# Some games need .NET, Visual C++ runtimes or core fonts. They go into the one prefix
+# all games share (GAMEID=umu-default -> ~/Games/umu/umu-default), always with GE-Proton.
 # Runs once; it runs again only if the list below changes.
 #   MC_CONFIG_WINETRICKS=1 ./mc_config.sh   force a re-run
 #   MC_CONFIG_WINETRICKS=0 ./mc_config.sh   skip this step
 echo "[8/8] Windows runtimes in the Proton prefix (winetricks)"
 WT_VERBS="dotnet48 vcrun2010 vcrun2012 vcrun2013 vcrun2022 corefonts"
-WT_PREFIX="${WINEPREFIX:-$HOME/Games/umu/umu-default}"
+WT_PREFIX="$HOME/Games/umu/umu-default"
 WT_MARK="$WT_PREFIX/.mc_config_winetricks"
 WT_LOG="$HOME/.cache/umu-winetricks.log"
 WT_MODE="${MC_CONFIG_WINETRICKS:-auto}"
@@ -1315,7 +1491,8 @@ else
     echo "  This can take 10-30 minutes the first time (dotnet48 is slow). Log: $WT_LOG"
     echo "=== $(date) : winetricks -q $WT_VERBS" >> "$WT_LOG"
     # shellcheck disable=SC2086
-    env GAMEID=umu-default PROTONPATH=GE-Proton umu-run winetricks -q $WT_VERBS 2>&1 | tee -a "$WT_LOG"
+    env WINEPREFIX="$WT_PREFIX" GAMEID=umu-default PROTONPATH=GE-Proton \
+        umu-run winetricks -q $WT_VERBS 2>&1 | tee -a "$WT_LOG"
     if [ "${PIPESTATUS[0]}" -eq 0 ]; then
         mkdir -p "$WT_PREFIX" && echo "$WT_VERBS" > "$WT_MARK"
         echo "  runtimes installed"
@@ -1328,6 +1505,7 @@ fi
 echo
 echo "---- Check ----"
 [ -x "$HOME/bin/umu-run-wrapper" ] && echo "OK wrapper" || echo "MISSING wrapper"
+[ -x "$HOME/bin/umu-gamescope" ] && echo "OK umu-gamescope" || echo "MISSING umu-gamescope"
 [ -x "$HOME/bin/vhdx-mount" ] && echo "OK vhdx-mount" || echo "MISSING vhdx-mount"
 [ -x "$HOME/bin/mc-extract" ] && echo "OK mc-extract" || echo "MISSING mc-extract"
 [ -x "$HOME/bin/vhdx_from_folder.sh" ] && echo "OK vhdx_from_folder.sh" || echo "MISSING vhdx_from_folder.sh"
