@@ -44,8 +44,10 @@ cat > "$HOME/bin/umu-gamescope" << 'UMU_GAMESCOPE_END'
 #     Primary = GAMESCOPE_PRIMARY from the config file if set; otherwise the monitor
 #     marked primary (xrandr, not on Hyprland), otherwise the top-left one (position 0,0).
 #     The mouse position is not used.
-#     On Hyprland the focus is moved to the chosen monitor first, so the game window
-#     opens there; on other desktops it opens where the mouse pointer is.
+#     Hyprland opens new windows on the monitor with the mouse pointer, so on Hyprland
+#     gamescope is started by Hyprland itself with a window rule for the chosen monitor
+#     (Lua API of Hyprland 0.55+, or the classic "exec [monitor X]" on older versions).
+#     On other desktops the window opens where the pointer is.
 #
 # To always use a fixed resolution, or to add gamescope options, create
 # ~/.config/umu-gamescope.conf, e.g.:
@@ -100,7 +102,10 @@ list_monitors() {
             /^Monitor /                 { out(); n = $2; r = x = y = lbl = ""; f = 0; mk = "" }
             /^[ \t]+[0-9]+x[0-9]+@/     { split($1, a, "@"); r = a[1]; split($3, p, "x"); x = p[1]; y = p[2] }
             /^[ \t]+make: /             { sub(/^[ \t]+make: /, ""); mk = $0 }
-            /^[ \t]+model: /            { sub(/^[ \t]+model: /, ""); lbl = (mk != "" && index($0, mk) != 1) ? mk " " $0 : $0 }
+            # the model is usually the readable name ("LG ULTRAWIDE"); add the make only when
+            # the model is just a code like 0x0A1D (first word of the make, e.g. "BOE 0x0A1D")
+            /^[ \t]+model: /            { sub(/^[ \t]+model: /, ""); lbl = $0
+                                          if ($0 == "" || $0 ~ /^0x[0-9A-Fa-f]+$/) { split(mk, w, " "); lbl = w[1] " " $0 } }
             END { out() }'
     elif command -v xrandr >/dev/null; then
         # "NAME connected [primary] WxH+X+Y ..."
@@ -199,9 +204,9 @@ choose_monitor() {
 
 size=$GAMESCOPE_SIZE
 if [[ -z "$size" ]]; then
-    MON_NAME=(); MON_SIZE=(); MON_LABEL=()
+    MON_NAME=(); MON_SIZE=(); MON_LABEL=(); MON_X=(); MON_Y=()
     while IFS='|' read -r n r x y p l; do
-        MON_NAME+=("$n"); MON_SIZE+=("$r"); MON_LABEL+=("$l")
+        MON_NAME+=("$n"); MON_SIZE+=("$r"); MON_LABEL+=("$l"); MON_X+=("$x"); MON_Y+=("$y")
     done < <(list_monitors)
 
     # GAMESCOPE_PRIMARY (name or connector, any letter case) moves that monitor to the top
@@ -211,6 +216,8 @@ if [[ -z "$size" ]]; then
                 MON_NAME=("${MON_NAME[$i]}" "${MON_NAME[@]:0:$i}" "${MON_NAME[@]:$((i+1))}")
                 MON_SIZE=("${MON_SIZE[$i]}" "${MON_SIZE[@]:0:$i}" "${MON_SIZE[@]:$((i+1))}")
                 MON_LABEL=("${MON_LABEL[$i]}" "${MON_LABEL[@]:0:$i}" "${MON_LABEL[@]:$((i+1))}")
+                MON_X=("${MON_X[$i]}" "${MON_X[@]:0:$i}" "${MON_X[@]:$((i+1))}")
+                MON_Y=("${MON_Y[$i]}" "${MON_Y[@]:0:$i}" "${MON_Y[@]:$((i+1))}")
                 break
             fi
         done
@@ -227,10 +234,7 @@ if [[ -z "$size" ]]; then
         fi
         mon=${MON_NAME[$PICK]}; size=${MON_SIZE[$PICK]}
         echo "Starting on ${MON_LABEL[$PICK]} (${mon}, ${size})"
-        # Hyprland opens new windows on the focused monitor: move the focus there
-        if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && command -v hyprctl >/dev/null; then
-            hyprctl dispatch focusmonitor "$mon" >/dev/null 2>&1
-        fi
+        PLACE_ON=$mon          # Hyprland: open the game window on this monitor (see below)
     fi
 fi
 [[ "$size" =~ ^[0-9]+x[0-9]+$ ]] || size=1920x1080     # fallback if detection fails
@@ -286,11 +290,36 @@ if [[ "$GAMESCOPE_HDR" == 1 ]]; then
 fi
 
 echo "=== $(date) : gamescope ${size} ${hdr_args[*]} ${GAMESCOPE_ARGS} (WSI=${GAMESCOPE_WSI}) : $game" >> "$LOG"
-# Start detached from mc's terminal: no messages over the panels, and the game keeps
-# running if mc is closed
-# shellcheck disable=SC2086
-setsid -f gamescope -W "${size%x*}" -H "${size#*x}" -f "${hdr_args[@]}" $GAMESCOPE_ARGS -- \
-    env ENABLE_GAMESCOPE_WSI="$GAMESCOPE_WSI" "${hdr_env[@]}" "$HOME/bin/umu-run-wrapper" "$game" >>"$LOG" 2>&1 </dev/null
+# ---------- Start ----------
+# The gamescope command goes into a small one-off script, so it can be started either
+# directly or by Hyprland (with a window rule for the chosen monitor). It runs detached
+# from mc's terminal: no messages over the panels, and the game keeps running if mc closes.
+LAUNCH=$(mktemp "${XDG_RUNTIME_DIR:-/tmp}/umu-gamescope.XXXXXX")
+{
+    echo '#!/bin/bash'
+    printf 'exec >>%q 2>&1 </dev/null\n' "$LOG"
+    echo 'rm -f -- "$0"'
+    # shellcheck disable=SC2086
+    printf '%q ' exec gamescope -W "${size%x*}" -H "${size#*x}" -f "${hdr_args[@]}" $GAMESCOPE_ARGS -- \
+        env ENABLE_GAMESCOPE_WSI="$GAMESCOPE_WSI" "${hdr_env[@]}" "$HOME/bin/umu-run-wrapper" "$game"
+    echo
+} > "$LAUNCH"
+chmod +x "$LAUNCH"
+
+started=0
+if [[ -n "${PLACE_ON:-}" && -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && command -v hyprctl >/dev/null; then
+    # Hyprland 0.55+ (Lua): hl.dsp.exec_cmd(cmd, { monitor = "DP-1" })
+    out=$(hyprctl dispatch "hl.dsp.exec_cmd([==[$LAUNCH]==], { monitor = \"$PLACE_ON\" })" 2>&1)
+    if [[ "$out" == ok* ]]; then
+        started=1
+    else
+        # older Hyprland (hyprlang): exec [monitor DP-1] cmd
+        out=$(hyprctl dispatch exec "[monitor $PLACE_ON] $LAUNCH" 2>&1)
+        [[ "$out" == ok* ]] && started=1
+    fi
+    (( started )) || echo "Hyprland didn't accept the monitor rule (${out%%$'\n'*}); starting normally."
+fi
+(( started )) || setsid -f "$LAUNCH"
 UMU_GAMESCOPE_END
 chmod +x "$HOME/bin/umu-gamescope"
 rm -f "$HOME/.config/umu-gamescope.monitors"   # remembered choices of an older version, no longer used
