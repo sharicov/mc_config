@@ -29,27 +29,29 @@ exec mangohud umu-run "$CLEAN_PATH"
 UMU_WRAPPER_END
 chmod +x "$HOME/bin/umu-run-wrapper"
 
-# gamescope launcher: fullscreen at the right monitor's resolution (asks when monitors differ)
+# gamescope launcher: fullscreen at the monitor's resolution (selection window with several monitors)
 cat > "$HOME/bin/umu-gamescope" << 'UMU_GAMESCOPE_END'
 #!/bin/bash
 # umu-gamescope GAME.exe
 # Start a Windows game fullscreen in gamescope at the right monitor's resolution, through
 # umu-run-wrapper. Used by mc's Enter on .exe files and F2 -> W.
 #
-# Monitor detection:
-#   - Hyprland: the focused monitor (the one with the mouse pointer, where the game window
-#     will open) is read with hyprctl, no question asked
-#   Otherwise, monitors are read with xrandr:
-#   - one monitor, or all monitors with the same resolution: that resolution is used
-#   - monitors with different resolutions: you're asked which one (Enter = the one you
-#     picked last time for this combination of monitors; continues on its own after 5 s).
-#     The game window opens on the monitor where the mouse pointer is. Wayland (COSMIC)
-#     doesn't let scripts read the pointer position, so it can't be detected.
+# Monitor choice:
+#   - one monitor: its resolution is used, no question
+#   - several monitors: a selection window lists them (name, connector, resolution), the
+#     primary one on top, then the others, then Cancel. Arrow keys + Enter choose, Esc
+#     cancels. Without input, the game starts on the primary monitor after 5 seconds.
+#     Primary = GAMESCOPE_PRIMARY from the config file if set; otherwise the monitor
+#     marked primary (xrandr, not on Hyprland), otherwise the top-left one (position 0,0).
+#     The mouse position is not used.
+#     On Hyprland the focus is moved to the chosen monitor first, so the game window
+#     opens there; on other desktops it opens where the mouse pointer is.
 #
 # To always use a fixed resolution, or to add gamescope options, create
 # ~/.config/umu-gamescope.conf, e.g.:
-#   GAMESCOPE_SIZE=2560x1440          # fixed output size (no detection, no question)
+#   GAMESCOPE_SIZE=2560x1440          # fixed output size (no detection, no selection window)
 #   GAMESCOPE_ARGS="-r 60"            # extra gamescope options (here: 60 fps limit)
+#   GAMESCOPE_PRIMARY="HISENSE 4K"    # primary monitor: name as shown in the window, or connector
 #   GAMESCOPE_HDR=0 or 1              # force HDR off / on (default: auto, see below)
 #   GAMESCOPE_WSI=0 or 1              # force gamescope's Vulkan layer off / on
 #
@@ -63,58 +65,172 @@ cat > "$HOME/bin/umu-gamescope" << 'UMU_GAMESCOPE_END'
 
 LOG="$HOME/.cache/gamescope.log"
 CONF="$HOME/.config/umu-gamescope.conf"
-CHOICES="$HOME/.config/umu-gamescope.monitors"     # remembered choice per monitor setup
-GAMESCOPE_SIZE=""; GAMESCOPE_ARGS=""; GAMESCOPE_WSI=auto; GAMESCOPE_HDR=auto
+GAMESCOPE_SIZE=""; GAMESCOPE_ARGS=""; GAMESCOPE_WSI=auto; GAMESCOPE_HDR=auto; GAMESCOPE_PRIMARY=""
 DRM="${UMU_DRM_SYS:-/sys/class/drm}"
 mon=""      # name of the monitor the game will open on (e.g. DP-1), if known
 # shellcheck disable=SC1090
 [[ -f "$CONF" ]] && source "$CONF"
-mkdir -p "$(dirname "$LOG")" "$(dirname "$CHOICES")"
+mkdir -p "$(dirname "$LOG")"
 
 game="$1"
 [[ -e "$game" ]] || game=$(printf '%s' "$game" | sed 's/\\//g')    # mc-escaped names
 
-size=$GAMESCOPE_SIZE
-# Hyprland: use the focused monitor ("Monitor NAME (ID n):" / "<tab>WxH@rate at X,Y" / "focused: yes")
-if [[ -z "$size" && -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && command -v hyprctl >/dev/null; then
-    read -r hmon size < <(hyprctl monitors 2>/dev/null | awk '
-        /^Monitor / { name = $2 }
-        /^[ \t]+[0-9]+x[0-9]+@/ { split($1, a, "@"); res[name] = a[1] }
-        /focused: yes/ { f = name }
-        END { if (f != "") print f, res[f] }')
-    [[ -n "$size" ]] && { mon=$hmon; echo "Using ${hmon} (${size}), the monitor with the mouse pointer"; }
-fi
-if [[ -z "$size" ]] && command -v xrandr >/dev/null; then
-    # "eDP-1 1920x1080" for every active monitor ("NAME connected [primary] WxH+X+Y ...")
-    mapfile -t mons < <(xrandr --current 2>/dev/null |
-        sed -nE 's/^([^ ]+) connected (primary )?([0-9]+x[0-9]+)\+.*/\1 \3/p')
-    sizes=$(printf '%s\n' "${mons[@]}" | awk 'NF { print $2 }' | sort -u)
+# ---------- Monitors ----------
+# One line per active monitor: "NAME|WxH|X|Y|PRIMARY(0/1)|LABEL", primary first
+EDID_NAME_PY='
+import sys
+d = open(sys.argv[1], "rb").read()[:128]
+for o in (54, 72, 90, 108):                          # descriptor blocks
+    if d[o:o+3] == b"\0\0\0" and d[o+3] == 0xFC:     # 0xFC = monitor name
+        print(d[o+5:o+18].split(b"\n")[0].decode("ascii", "replace").strip()); break
+'
+edid_name() {   # monitor name stored in the EDID, e.g. "LG ULTRAWIDE"
+    local f
+    for f in "$DRM"/card*-"$1"/edid; do
+        [[ -s "$f" ]] && command -v python3 >/dev/null && python3 -c "$EDID_NAME_PY" "$f" 2>/dev/null && return
+    done
+}
+list_monitors() {
+    local line
+    if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && command -v hyprctl >/dev/null; then
+        # "Monitor NAME (ID n):" / "<tab>WxH@rate at XxY" / "make:" / "model:"
+        # (Hyprland has no primary monitor; the focused one is NOT used, it follows the mouse)
+        hyprctl monitors 2>/dev/null | awk '
+            function out() { if (n != "") printf "%s|%s|%s|%s|%d|%s\n", n, r, x, y, f, lbl }
+            /^Monitor /                 { out(); n = $2; r = x = y = lbl = ""; f = 0; mk = "" }
+            /^[ \t]+[0-9]+x[0-9]+@/     { split($1, a, "@"); r = a[1]; split($3, p, "x"); x = p[1]; y = p[2] }
+            /^[ \t]+make: /             { sub(/^[ \t]+make: /, ""); mk = $0 }
+            /^[ \t]+model: /            { sub(/^[ \t]+model: /, ""); lbl = (mk != "" && index($0, mk) != 1) ? mk " " $0 : $0 }
+            END { out() }'
+    elif command -v xrandr >/dev/null; then
+        # "NAME connected [primary] WxH+X+Y ..."
+        xrandr --current 2>/dev/null |
+            sed -nE 's/^([^ ]+) connected (primary )?([0-9]+x[0-9]+)\+([0-9]+)\+([0-9]+).*/\1|\3|\4|\5|\2|/p' |
+            sed -E 's/\|primary \|$/|1|/; s/\|\|$/|0|/'
+    fi | while IFS='|' read -r n r x y p l; do
+        [[ "$r" =~ ^[0-9]+x[0-9]+$ ]] || continue
+        # name: the monitor's own name from its EDID (e.g. "LG ULTRAWIDE"), else make/model
+        e=$(edid_name "$n"); [[ -n "$e" ]] && l=$e
+        [[ -n "${l// /}" ]] || l=$n
+        printf '%s|%s|%s|%s|%s|%s\n' "$n" "$r" "${x:-0}" "${y:-0}" "${p:-0}" "$l"
+    done |
+    # primary first; if none is marked, the one at the top-left; the rest left to right
+    # (sorted by x, then y)
+    sort -t'|' -k5,5nr -k3,3n -k4,4n
+}
 
-    if (( ${#mons[@]} == 1 )) || [[ -n "$sizes" && $(wc -l <<<"$sizes") -eq 1 ]]; then
-        size=$(head -n1 <<<"$sizes")
-        (( ${#mons[@]} == 1 )) && mon=${mons[0]%% *}
-    elif (( ${#mons[@]} > 1 )); then
-        key=$(printf '%s\n' "${mons[@]}" | sort | paste -sd'|')
-        last=$(awk -F'\t' -v k="$key" '$1 == k { print $2 }' "$CHOICES" 2>/dev/null | tail -n1)
-        def=1
-        for i in "${!mons[@]}"; do [[ "${mons[$i]%% *}" == "$last" ]] && def=$(( i + 1 )); done
-        pick=""
-        if [[ -t 0 && -t 1 ]]; then
-            echo "Which monitor will you play on? (Enter = $def, continues in 5 s)"
-            echo "The game opens on the monitor where the MOUSE POINTER is, so leave it there."
-            for i in "${!mons[@]}"; do
-                printf '  %d) %-10s %s%s\n' $(( i + 1 )) ${mons[$i]} "$([[ $(( i + 1 )) == "$def" && -n "$last" ]] && echo '   <- last used')"
-            done
-            read -r -t 5 -n 1 pick; echo
+# ---------- Selection window (arrow keys, Enter, Esc; 5 s countdown) ----------
+# Sets PICK to the chosen index, or -1 for Cancel
+choose_monitor() {
+    local n=${#MON_NAME[@]} sel=0 count=5 key rest i w=0 line rows cols top left title
+    local -a items
+    # count characters (not bytes) so lines with ↑↓▶ or accented names line up
+    local LC_ALL=C.UTF-8 2>/dev/null
+    padr() { printf '%s%*s' "$1" "$(( $2 > ${#1} ? $2 - ${#1} : 0 ))" ''; }   # pad to width
+    for i in "${!MON_NAME[@]}"; do
+        items+=("$(printf '%-22.22s %-10s %s' "${MON_LABEL[$i]}" "${MON_NAME[$i]}" "${MON_SIZE[$i]}")")
+    done
+    items+=("Cancel")
+    for line in "${items[@]}"; do (( ${#line} > w )) && w=${#line}; done
+    title=" Start the game on which monitor? "
+    (( w + 6 < ${#title} + 4 )) && w=$(( ${#title} - 2 ))
+    w=$(( w + 6 ))                               # inner width
+    rows=$(tput lines 2>/dev/null || echo 24); cols=$(tput cols 2>/dev/null || echo 80)
+    top=$(( (rows - n - 7) / 2 )); (( top < 1 )) && top=1
+    left=$(( (cols - w - 2) / 2 )); (( left < 1 )) && left=1
+
+    at()   { printf '\e[%d;%dH' "$(( top + $1 ))" "$left"; }
+    hline() { local s; printf -v s '%*s' "$w" ''; printf '%s' "${s// /─}"; }
+    draw() {
+        local j t pad
+        at 0; pad=$(( (w - ${#title}) / 2 ))
+        printf '┌%s%s%s┐' "$(printf '%*s' "$pad" '' | sed 's/ /─/g')" "$title" \
+            "$(printf '%*s' "$(( w - pad - ${#title} ))" '' | sed 's/ /─/g')"
+        for j in "${!items[@]}"; do
+            at $(( j + 1 ))
+            if (( j == sel )); then
+                printf '│ \e[7m ▶ %s\e[0m │' "$(padr "${items[$j]}" $(( w - 5 )))"
+            else
+                printf '│    %s │' "$(padr "${items[$j]}" $(( w - 5 )))"
+            fi
+        done
+        at $(( ${#items[@]} + 1 )); printf '│%*s│' "$w" ''
+        if (( count > 0 )); then
+            t="Starting on ${MON_LABEL[0]} in ${count} s"
+        else
+            t=""
         fi
-        [[ "$pick" =~ ^[0-9]$ ]] && (( pick >= 1 && pick <= ${#mons[@]} )) || pick=$def
-        chosen=${mons[$(( pick - 1 ))]}
-        size=${chosen#* }
-        # remember the choice for this combination of monitors
-        { grep -vF "$key"$'\t' "$CHOICES" 2>/dev/null; printf '%s\t%s\n' "$key" "${chosen%% *}"; } > "$CHOICES.tmp" \
-            && mv "$CHOICES.tmp" "$CHOICES"
-        mon=${chosen%% *}
-        echo "Using ${mon} (${size}). Keep the mouse pointer on that monitor."
+        at $(( ${#items[@]} + 2 )); printf '│  %s│' "$(padr "${t:0:$(( w - 2 ))}" $(( w - 2 )))"
+        at $(( ${#items[@]} + 3 )); printf '│  %s│' "$(padr "↑↓ choose · Enter start · Esc cancel" $(( w - 2 )))"
+        at $(( ${#items[@]} + 4 )); printf '└%s┘' "$(hline)"
+    }
+
+    printf '\e[?25l\e[2J'                         # hide cursor, clear screen
+    trap 'printf "\e[?25h\e[0m\e[2J\e[H"; exit 130' INT TERM
+    while :; do
+        draw
+        if (( count > 0 )); then
+            if ! IFS= read -rsn1 -t 1 key; then  # no key within a second
+                count=$(( count - 1 ))
+                (( count == 0 )) && { PICK=0; break; }
+                continue
+            fi
+            count=-1                             # any key stops the countdown
+        else
+            IFS= read -rsn1 key
+        fi
+        case "$key" in
+            $'\e')                                # arrow key, or Esc alone
+                IFS= read -rsn2 -t 0.05 rest
+                case "$rest" in
+                    '[A') (( sel > 0 )) && sel=$(( sel - 1 )) ;;
+                    '[B') (( sel < n )) && sel=$(( sel + 1 )) ;;
+                    '')   PICK=-1; break ;;
+                esac ;;
+            k|K) (( sel > 0 )) && sel=$(( sel - 1 )) ;;
+            j|J) (( sel < n )) && sel=$(( sel + 1 )) ;;
+            q|Q) PICK=-1; break ;;
+            '')  if (( sel == n )); then PICK=-1; else PICK=$sel; fi; break ;;
+        esac
+    done
+    trap - INT TERM
+    printf '\e[?25h\e[0m\e[2J\e[H'                # show cursor again, clear
+}
+
+size=$GAMESCOPE_SIZE
+if [[ -z "$size" ]]; then
+    MON_NAME=(); MON_SIZE=(); MON_LABEL=()
+    while IFS='|' read -r n r x y p l; do
+        MON_NAME+=("$n"); MON_SIZE+=("$r"); MON_LABEL+=("$l")
+    done < <(list_monitors)
+
+    # GAMESCOPE_PRIMARY (name or connector, any letter case) moves that monitor to the top
+    if [[ -n "$GAMESCOPE_PRIMARY" ]]; then
+        for i in "${!MON_NAME[@]}"; do
+            if [[ "${MON_NAME[$i],,}" == "${GAMESCOPE_PRIMARY,,}" || "${MON_LABEL[$i],,}" == "${GAMESCOPE_PRIMARY,,}" ]] && (( i > 0 )); then
+                MON_NAME=("${MON_NAME[$i]}" "${MON_NAME[@]:0:$i}" "${MON_NAME[@]:$((i+1))}")
+                MON_SIZE=("${MON_SIZE[$i]}" "${MON_SIZE[@]:0:$i}" "${MON_SIZE[@]:$((i+1))}")
+                MON_LABEL=("${MON_LABEL[$i]}" "${MON_LABEL[@]:0:$i}" "${MON_LABEL[@]:$((i+1))}")
+                break
+            fi
+        done
+    fi
+
+    if (( ${#MON_NAME[@]} == 1 )); then
+        mon=${MON_NAME[0]}; size=${MON_SIZE[0]}
+    elif (( ${#MON_NAME[@]} > 1 )); then
+        PICK=0
+        [[ -t 0 && -t 1 ]] && choose_monitor        # no terminal: primary monitor
+        if (( PICK < 0 )); then
+            echo "Cancelled."
+            exit 0
+        fi
+        mon=${MON_NAME[$PICK]}; size=${MON_SIZE[$PICK]}
+        echo "Starting on ${MON_LABEL[$PICK]} (${mon}, ${size})"
+        # Hyprland opens new windows on the focused monitor: move the focus there
+        if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && command -v hyprctl >/dev/null; then
+            hyprctl dispatch focusmonitor "$mon" >/dev/null 2>&1
+        fi
     fi
 fi
 [[ "$size" =~ ^[0-9]+x[0-9]+$ ]] || size=1920x1080     # fallback if detection fails
@@ -177,6 +293,7 @@ setsid -f gamescope -W "${size%x*}" -H "${size#*x}" -f "${hdr_args[@]}" $GAMESCO
     env ENABLE_GAMESCOPE_WSI="$GAMESCOPE_WSI" "${hdr_env[@]}" "$HOME/bin/umu-run-wrapper" "$game" >>"$LOG" 2>&1 </dev/null
 UMU_GAMESCOPE_END
 chmod +x "$HOME/bin/umu-gamescope"
+rm -f "$HOME/.config/umu-gamescope.monitors"   # remembered choices of an older version, no longer used
 
 # Remove helpers from a short-lived per-game-prefix version, if present
 rm -f "$HOME/bin/umu-game-prefix" "$HOME/bin/umu-game-runtimes"
@@ -640,6 +757,90 @@ pause
 exit $rc
 MC_EXTRACT_END
 chmod +x "$HOME/bin/mc-extract"
+
+# ---------- mc-drop helper (F2 -> I: drop files from other apps into mc's folder) ----------
+cat > "$HOME/bin/mc-drop" << 'MC_DROP_END'
+#!/bin/bash
+# mc-drop TARGET_FOLDER
+# Receive files dragged in from other apps (file manager, browser, desktop) and copy
+# them into TARGET_FOLDER (used by mc's F2 -> I, with mc's current folder).
+# Opens a small dragon-drop window to drop onto. Local files are copied (cp asks before
+# overwriting); http(s) links, e.g. images dragged from a browser, are downloaded.
+set -u
+
+pause() {
+    if [[ -t 0 ]]; then read -rsn1 -p "Press any key to return..." || true; echo; fi
+}
+die() { echo "ERROR: $*" >&2; pause; exit 1; }
+
+dest=${1:-}
+[[ -d "$dest" ]] || dest=$(printf '%s' "$dest" | sed 's/\\//g')     # mc-escaped names
+[[ -d "$dest" ]] || die "Folder not found: ${1:-}
+       mc's panel must show a normal folder (not an archive or network panel)."
+[[ -w "$dest" ]] || die "No permission to write to $dest"
+dest=$(realpath -e -- "$dest")
+command -v dragon-drop >/dev/null || die "dragon-drop not found. Install it from the AUR, e.g.: yay -S dragon-drop"
+[[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] || die "Needs a graphical session."
+
+# file:///home/x/My%20File.txt -> /home/x/My File.txt ; https://a/b/c%20d.png -> c d.png
+url_path() { python3 -c 'import sys, urllib.parse as u; print(u.unquote(u.urlparse(sys.argv[1]).path))' "$1"; }
+
+# Don't overwrite downloads: "name.png" -> "name (1).png" if it exists
+free_name() {
+    local base=$1 stem ext i=1 cand=$1
+    [[ "$base" == *.* ]] && { stem=${base%.*}; ext=".${base##*.}"; } || { stem=$base; ext=""; }
+    while [[ -e "$dest/$cand" ]]; do cand="$stem ($i)$ext"; i=$(( i + 1 )); done
+    printf '%s' "$cand"
+}
+
+echo "Drop files onto the small dragon-drop window to copy them into:"
+echo "  $dest"
+echo "(Close that window to cancel.)"
+mapfile -t uris < <(dragon-drop --target --and-exit 2>/dev/null)
+if (( ${#uris[@]} == 0 )); then
+    echo "Nothing dropped."
+    pause; exit 0
+fi
+
+copied=0; failed=0
+for u in "${uris[@]}"; do
+    u=${u%$'\r'}
+    [[ -n "$u" ]] || continue
+    case "$u" in
+        file://*)
+            src=$(url_path "$u")
+            if [[ ! -e "$src" ]]; then
+                echo "Not found: $src"; failed=$(( failed + 1 )); continue
+            fi
+            if [[ "$(dirname -- "$(realpath -e -- "$src")")" == "$dest" ]]; then
+                echo "Already here: $(basename -- "$src")"; continue
+            fi
+            # -i: ask before overwriting an existing file; -r: folders too; -p: keep times
+            if cp -rip -- "$src" "$dest/"; then
+                echo "Copied:     $(basename -- "$src")"; copied=$(( copied + 1 ))
+            else
+                failed=$(( failed + 1 ))
+            fi ;;
+        http://*|https://*)
+            name=$(basename -- "$(url_path "$u")")
+            [[ -n "$name" && "$name" != "/" ]] || name="download"
+            name=$(free_name "$name")
+            echo "Downloading: $name"
+            if curl -fL --progress-bar -o "$dest/$name" -- "$u"; then
+                copied=$(( copied + 1 ))
+            else
+                rm -f -- "$dest/$name"; echo "Download failed: $u"; failed=$(( failed + 1 ))
+            fi ;;
+        *)
+            echo "Skipped (not a file or link): $u"; failed=$(( failed + 1 )) ;;
+    esac
+done
+
+echo
+echo "Done: $copied item(s) added to $dest$( (( failed )) && echo ", $failed failed")."
+pause
+MC_DROP_END
+chmod +x "$HOME/bin/mc-drop"
 
 # ---------- vhdx_from_folder.sh (pack a folder into a VHDX) ----------
 echo "[3/8] Installing vhdx_from_folder.sh"
@@ -1433,6 +1634,9 @@ if ! grep -qF 'mc-extract' "$MC_MENU"; then
         '+ f *.rar | f *.RAR | f *.zip | f *.ZIP | f *.7z | f *.7Z | f *.001 | f *.tar | f *.tar.* | f *.tgz | f *.tbz2 | f *.txz | f *.tzst | f *.TAR*' \
         '~/bin/mc-extract %f %D' >> "$MC_MENU"
 fi
+# Drop files from other apps (file manager, browser) into mc's current folder
+add_menu 'mc-drop' \
+    'I       Drop files here from other apps (dragon-drop)' '~/bin/mc-drop %d'
 # Drag tagged files (or the file under the cursor) into a browser upload page
 add_menu 'dragon-drop' \
     'G       Drag selected files to browser (dragon-drop)' 'setsid -f dragon-drop -a -x %s >/dev/null 2>&1 </dev/null'
@@ -1508,6 +1712,7 @@ echo "---- Check ----"
 [ -x "$HOME/bin/umu-gamescope" ] && echo "OK umu-gamescope" || echo "MISSING umu-gamescope"
 [ -x "$HOME/bin/vhdx-mount" ] && echo "OK vhdx-mount" || echo "MISSING vhdx-mount"
 [ -x "$HOME/bin/mc-extract" ] && echo "OK mc-extract" || echo "MISSING mc-extract"
+[ -x "$HOME/bin/mc-drop" ] && echo "OK mc-drop" || echo "MISSING mc-drop"
 [ -x "$HOME/bin/vhdx_from_folder.sh" ] && echo "OK vhdx_from_folder.sh" || echo "MISSING vhdx_from_folder.sh"
 grep -q '^\[vhdx\]' "$MC_EXT" && echo "OK mc.ext.ini [vhdx]" || echo "MISSING [vhdx]"
 command -v qemu-nbd >/dev/null && echo "OK qemu-nbd" || echo "MISSING qemu-nbd"

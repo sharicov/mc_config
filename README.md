@@ -51,7 +51,8 @@ curl -fsSL https://raw.githubusercontent.com/sharicov/mc_config/main/mc_config.s
   - **D**: unmount the selected disk image or ISO
   - **U**: unmount everything mounted under `/mnt/vhdx` and `/mnt/iso`, wherever the cursor is
   - **X**: extract the archive under the cursor into the other panel's folder (only shown on archives; see [Extracting archives](#extracting-archives))
-  - **G**: drag the selected files into a browser (see [Uploading files from mc](#uploading-files-from-mc))
+  - **G**: drag the selected files into a browser
+  - **I**: drop files from other apps into the current folder (see [Drag and drop](#drag-and-drop)) (see [Drag and drop](#drag-and-drop))
 
 ## Requirements
 
@@ -94,33 +95,43 @@ The script writes configuration to these locations:
 | `~/Games/umu/umu-default/` | The Wine prefix all games share (runtimes, saves, settings) |
 | `~/bin/vhdx-mount` | VHDX/VHD mount helper |
 | `~/bin/mc-extract` | Extracts an archive in one go (F2 → X) |
+| `~/bin/mc-drop` | Receives files dropped from other apps (F2 → I) |
 | `~/bin/vhdx_from_folder.sh` | Packs a folder into a VHDX |
 | `~/.cache/vhdx-mount/` | Records of which images are mounted where |
 
 ## Gamescope resolution
 
-Pressing **Enter** on an `.exe` (or **F2 → W**) runs `~/bin/umu-gamescope`. It starts the game fullscreen in Gamescope at the resolution of the monitor you play on, detected at every start:
+Pressing **Enter** on an `.exe` (or **F2 → W**) runs `~/bin/umu-gamescope`. It starts the game fullscreen in Gamescope at the resolution of the monitor you play on:
 
-- **Hyprland:** the monitor with the mouse pointer (Hyprland's focused monitor, where the game window opens) is read with `hyprctl`. It picks the right one automatically, without asking.
-
-On other desktops, monitors are read with `xrandr`:
-
-- **One monitor**, or several with the same resolution: that resolution is used, without asking.
-- **Monitors with different resolutions** (e.g. a laptop panel plus a 4K screen): you're asked which one. Under Wayland there's no reliable "primary" monitor, so the script can't guess it.
+- **One monitor:** its resolution is used straight away.
+- **Several monitors:** a selection window asks where to start the game:
   ```
-  Which monitor? (Enter = 2, continues in 5 s)
-    1) eDP-1      1920x1080
-    2) DP-1       3840x2160   <- last used
+  ┌─────── Start the game on which monitor? ────────┐
+  │  ▶ HISENSE 4K             HDMI-A-1   3840x2160  │
+  │    LG ULTRAWIDE           DP-1       3440x1440  │
+  │    Cancel                                       │
+  │                                                 │
+  │  Starting on HISENSE 4K in 5 s                  │
+  │  ↑↓ choose · Enter start · Esc cancel           │
+  └─────────────────────────────────────────────────┘
   ```
-  Your choice is remembered for each combination of monitors (in `~/.config/umu-gamescope.monitors`), so with the same setup you just press Enter, or wait 5 seconds.
-  The game window always opens on the monitor where the **mouse pointer** is, so pick that one, or move the pointer there before the game starts. Most Wayland desktops (e.g. COSMIC) don't let scripts read the pointer position; Hyprland is the exception. If they don't match, Gamescope still fills the screen, with the picture scaled.
-- If detection fails, 1920×1080 is used.
+  - The **primary** monitor is on top, then the other monitors from left to right, then **Cancel**. Primary is:
+    1. the monitor set as `GAMESCOPE_PRIMARY` in `~/.config/umu-gamescope.conf`, if it's connected (see below);
+    2. otherwise the monitor marked primary in the desktop's display settings (`xrandr`; Hyprland has no such setting);
+    3. otherwise the **top-left** monitor of your monitor layout (position 0,0).
 
-To always use a fixed resolution (no detection, no question) or add Gamescope options, create `~/.config/umu-gamescope.conf`:
+    The mouse position is not used.
+  - Without input, the game starts on the primary monitor after **5 seconds**. Any key stops the countdown.
+  - **↑ / ↓** choose, **Enter** starts, **Esc** (or Cancel) doesn't start the game.
+  - Monitor names are the ones the monitors report themselves (from their EDID).
+  - On **Hyprland**, the focus is moved to the chosen monitor first, so the game window opens there, wherever the mouse is. On other desktops the window opens on the monitor with the mouse pointer, so move the pointer to the one you choose.
+
+To always use a fixed resolution (no detection, no selection window) or add Gamescope options, create `~/.config/umu-gamescope.conf`:
 
 ```bash
 GAMESCOPE_SIZE=2560x1440     # fixed output resolution
 GAMESCOPE_ARGS="-r 60"       # extra gamescope options, e.g. a 60 fps limit
+GAMESCOPE_PRIMARY="HISENSE 4K"   # primary monitor: its name as shown in the window, or its connector (HDMI-A-1)
 GAMESCOPE_HDR=0              # force HDR off (0) or on (1); normally automatic, see below
 GAMESCOPE_WSI=0              # force gamescope's Vulkan layer off (0) or on (1); normally automatic
 ```
@@ -242,15 +253,29 @@ Put the cursor on a folder (for example a game install) and press **F2 → C**. 
 
 `vhdx_from_folder.sh` is the Linux version of the VhdxFromFolder scripts. Run `vhdx_from_folder.sh --help` for all options (custom output path, label, fixed size, …).
 
-## Uploading files from mc
+## Drag and drop
 
-Web upload pages (GitHub, Seafile, cloud drives, …) expect you to drag files in from a file manager. mc runs in a terminal, so it uses [dragon-drop](https://github.com/mwh/dragon) for this:
+mc runs in a terminal, so it uses [dragon-drop](https://github.com/mwh/dragon) for drag and drop in both directions.
+
+### Out of mc (e.g. uploading to GitHub, Seafile, cloud drives)
 
 1. Tag the files in mc with **Insert** (or just put the cursor on one file).
 2. Press **F2 → G**. A small dragon-drop window appears with the files.
-3. Drag from that window onto the upload area in your browser. The window closes after the drop.
+3. Drag from that window onto the upload area in your browser, or into another app. The window closes after the drop.
 
-All tagged files are dragged together, as one drop. dragon-drop works on both X11 and Wayland. It's an AUR package: the script installs it automatically if you use `yay` or `paru`; otherwise run e.g. `yay -S dragon-drop` yourself.
+All tagged files are dragged together, as one drop.
+
+### Into mc (e.g. saving files from a browser or another file manager)
+
+1. Open the destination folder in mc.
+2. Press **F2 → I**. A small dragon-drop window appears.
+3. Drag files onto it, from a file manager, the desktop or a browser. You can drop several at once.
+
+- **Files and folders** are copied into the current folder. If a file with the same name exists, you're asked before it's overwritten.
+- **Links and images from a browser** are downloaded. An existing file is never overwritten; the new one gets a name like `cover (1).png`.
+- Close the window without dropping to cancel. mc shows a short summary afterwards.
+
+dragon-drop works on both X11 and Wayland. It's an AUR package: the script installs it automatically if you use `yay` or `paru`; otherwise run e.g. `yay -S dragon-drop` yourself.
 
 ## Shared prefix and Windows runtimes
 
