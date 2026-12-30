@@ -91,6 +91,7 @@ The script writes configuration to these locations:
 | `~/.config/mc/menu` | User menu entries |
 | `~/bin/umu-run-wrapper` | Windows executable launcher wrapper |
 | `~/bin/umu-gamescope` | Starts a game in Gamescope at the monitor's resolution |
+| `~/bin/umu-tricks` | Installs winetricks packages into the shared prefix, skipping installed ones |
 | `~/.config/umu-gamescope.conf` | Optional: your own Gamescope resolution / options (you create it) |
 | `~/Games/umu/umu-default/` | The Wine prefix all games share (runtimes, saves, settings) |
 | `~/bin/vhdx-mount` | VHDX/VHD mount helper |
@@ -124,7 +125,7 @@ Pressing **Enter** on an `.exe` (or **F2 → W**) runs `~/bin/umu-gamescope`. It
   - Without input, the game starts on the primary monitor after **5 seconds**. Any key stops the countdown.
   - **↑ / ↓** choose, **Enter** starts, **Esc** (or Cancel) doesn't start the game.
   - Monitor names are the ones the monitors report themselves (from their EDID).
-  - On **Hyprland**, the focus is moved to the chosen monitor first, so the game window opens there, wherever the mouse is. On other desktops the window opens on the monitor with the mouse pointer, so move the pointer to the one you choose.
+  - Hyprland normally opens new windows on the monitor with the **mouse pointer**. So on **Hyprland** the launcher lets Hyprland itself start Gamescope with a window rule for the chosen monitor (`hl.dsp.exec_cmd(…, { monitor = "DP-1" })` on Hyprland 0.55+, `exec [monitor DP-1] …` on older versions), and the game opens there, wherever the mouse is. If Hyprland refuses the rule, the game starts normally with a short note. On other desktops the window opens where the pointer is, so move it to the monitor you choose.
 
 To always use a fixed resolution (no detection, no selection window) or add Gamescope options, create `~/.config/umu-gamescope.conf`:
 
@@ -283,16 +284,38 @@ All games run in **one shared Wine prefix**, `~/Games/umu/umu-default`, always w
 
 ### Windows runtimes (winetricks)
 
-Some games won't start without .NET, the Visual C++ runtimes or the standard Windows fonts. The last setup step installs them into the shared prefix:
+Some games won't start without .NET, the Visual C++ runtimes or the standard Windows fonts. The last setup step installs these into the shared prefix:
+
+| Package | For |
+|---|---|
+| `dotnet48` | .NET Framework 4.8 (launchers, tools, some games) |
+| `vcrun2005` … `vcrun2022` | Visual C++ runtimes 2005, 2008, 2010, 2012, 2013 and 2015–2022 |
+| `d3dx9` | DirectX 9 helper DLLs, used by many older games |
+| `d3dcompiler_47` | shader compiler some DirectX 11 games load directly |
+| `openal` | audio library used by some older games |
+| `corefonts` | standard Windows fonts (Arial, Times New Roman, …) |
+
+Proton already brings DirectX 9–12 (DXVK, vkd3d-proton), game audio (FAudio), video codecs and controller support. Native Microsoft replacements for those (`dxvk`, `vkd3d`, `directx9`, `faudio`, `xinput`, `wmp`/`quartz`) usually make things worse, so they're not installed.
+
+It uses `~/bin/umu-tricks`, which first checks winetricks' own list of what's installed in the prefix and installs **only the missing packages**. (umu itself stops with `ERROR: winetricks verb '…' is already installed` as soon as one package in a list is already there.)
+
+- The first run can take 10–30 minutes, mostly for `dotnet48`. Later runs show `already installed: 11 package(s)` and do nothing.
+- It needs a graphical session, because the installers open windows. Over SSH it's skipped; run the script again from a terminal on your desktop.
+- If something fails, the rest of the setup still completes, and the missing packages are tried again next time. Output is logged in `~/.cache/umu-winetricks.log`.
+- `MC_CONFIG_WINETRICKS=0 ./mc_config.sh` skips the step.
+
+#### Installing more packages for a game
+
+Use `umu-tricks` for packages a particular game needs. It works like winetricks, but skips what's already there:
 
 ```bash
-env GAMEID=umu-default PROTONPATH=GE-Proton umu-run winetricks -q dotnet48 vcrun2010 vcrun2012 vcrun2013 vcrun2022 corefonts
+umu-tricks physx                 # older games with PhysX effects (Mirror's Edge, Batman: Arkham)
+umu-tricks xact                  # older games with missing or broken sound
+umu-tricks vb6run                # installers that fail with "Cannot Import ... isskin.dll"
+umu-tricks vcrun6 mfc42          # very old games and installers
+umu-tricks cjkfonts              # Chinese / Japanese / Korean text shown as boxes
+umu-tricks --list                # what's installed in the shared prefix
 ```
-
-- It runs **once**. The first time can take 10–30 minutes, mostly for `dotnet48`. After that, later runs show `already installed`. If you change the list in the script, it runs again.
-- It needs a graphical session, because the installers open windows. Over SSH it's skipped with a note; run the script again from a terminal on your desktop.
-- If it fails, the rest of the setup still completes and it's tried again next time. Output is logged in `~/.cache/umu-winetricks.log`.
-- `MC_CONFIG_WINETRICKS=1 ./mc_config.sh` forces a re-run, and `MC_CONFIG_WINETRICKS=0 ./mc_config.sh` skips the step.
 
 ### Keeping the shared prefix healthy
 
@@ -300,7 +323,7 @@ env GAMEID=umu-default PROTONPATH=GE-Proton umu-run winetricks -q dotnet48 vcrun
 - If a .NET game suddenly fails with "This application could not be started" (a Microsoft page opens), rebuild the prefix and keep your saves:
   ```bash
   mv ~/Games/umu/umu-default ~/Games/umu/umu-default.old
-  MC_CONFIG_WINETRICKS=1 ./mc_config.sh
+  ./mc_config.sh
   cp -a ~/Games/umu/umu-default.old/pfx/drive_c/users/steamuser/. ~/Games/umu/umu-default/pfx/drive_c/users/steamuser/
   ```
 
@@ -319,7 +342,7 @@ The `libretro` package group is installed by the script, but individual core pac
 - Existing Midnight Commander settings are preserved and updated in place where possible.
 - Extension entries are only added when that extension is not already handled in `mc.ext.ini`; existing entries are never replaced.
 - Existing VirusTotal, launcher and disk-image menu entries are not duplicated.
-- `~/bin/umu-run-wrapper`, `~/bin/umu-gamescope`, `~/bin/vhdx-mount`, `~/bin/mc-extract` and `~/bin/vhdx_from_folder.sh` are rewritten on every run, so re-running the script updates them.
+- `~/bin/umu-run-wrapper`, `~/bin/umu-gamescope`, `~/bin/umu-tricks`, `~/bin/vhdx-mount`, `~/bin/mc-extract` and `~/bin/vhdx_from_folder.sh` are rewritten on every run, so re-running the script updates them.
 - The menu copy step starts with `/etc/mc/mc.menu` or `/usr/share/mc/mc.menu` when an existing user menu is not available.
 
 ## License

@@ -327,6 +327,85 @@ rm -f "$HOME/.config/umu-gamescope.monitors"   # remembered choices of an older 
 # Remove helpers from a short-lived per-game-prefix version, if present
 rm -f "$HOME/bin/umu-game-prefix" "$HOME/bin/umu-game-runtimes"
 
+# umu-tricks: install winetricks packages into the shared prefix, skipping installed ones
+cat > "$HOME/bin/umu-tricks" << 'UMU_TRICKS_END'
+#!/bin/bash
+# umu-tricks VERB...     Install winetricks packages (e.g. d3dx9 vcrun2022) into the shared
+#                        Proton prefix, skipping the ones that are already installed.
+# umu-tricks --list      Show what's installed in the prefix.
+# umu-tricks --quiet VERB...  Same as the first form, with a one-line summary of installed ones.
+#
+# The prefix is the one all games share (~/Games/umu/umu-default), always with GE-Proton.
+# winetricks records every installed package in winetricks.log inside the prefix; umu
+# refuses to run when a package in the list is already installed, so only the missing
+# ones are passed on. Output is also logged in ~/.cache/umu-winetricks.log.
+
+PREFIX="${WINEPREFIX:-$HOME/Games/umu/umu-default}"
+LOG="$HOME/.cache/umu-winetricks.log"
+
+installed() {
+    cat "$PREFIX/winetricks.log" "$PREFIX/pfx/winetricks.log" 2>/dev/null |
+        tr -d '\r' | awk 'NF == 1' | sort -u
+}
+
+QUIET=0
+[[ "${1:-}" == --quiet ]] && { QUIET=1; shift; }
+
+case "${1:-}" in
+    -h|--help|"")
+        sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -l|--list)
+        list=$(installed)
+        if [[ -n "$list" ]]; then
+            echo "Installed in $PREFIX:"; tr '\n' ' ' <<<"$list" | fold -s -w 78 | sed 's/^/  /'; echo
+        else
+            echo "Nothing installed with winetricks in $PREFIX yet."
+        fi
+        exit 0 ;;
+esac
+
+have=$(installed)
+missing=(); present=()
+for v in "$@"; do
+    [[ "$v" == -* ]] && continue                  # options like -q are added automatically
+    if grep -qxF -- "$v" <<<"$have"; then
+        present+=("$v"); (( QUIET )) || echo "  already installed: $v"
+    else
+        missing+=("$v")
+    fi
+done
+(( QUIET && ${#present[@]} )) && echo "  already installed: ${#present[@]} package(s)"
+
+if (( ${#missing[@]} == 0 )); then
+    echo "  nothing to install"
+    exit 0
+fi
+
+command -v umu-run >/dev/null || { echo "ERROR: umu-run not found (sudo pacman -S umu-launcher)" >&2; exit 1; }
+if [[ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then
+    echo "ERROR: the installers need a graphical session; run this from a terminal on your desktop." >&2
+    exit 1
+fi
+
+echo "  installing: ${missing[*]}"
+mkdir -p "$(dirname "$LOG")"
+echo "=== $(date) : winetricks -q ${missing[*]}" >> "$LOG"
+env WINEPREFIX="$PREFIX" GAMEID=umu-default PROTONPATH=GE-Proton \
+    umu-run winetricks -q "${missing[@]}" 2>&1 | tee -a "$LOG"
+rc=${PIPESTATUS[0]}
+
+# Check against winetricks' own record, not just the exit code
+have=$(installed); still=()
+for v in "${missing[@]}"; do grep -qxF -- "$v" <<<"$have" || still+=("$v"); done
+if (( ${#still[@]} == 0 )); then
+    echo "  installed: ${missing[*]}"
+    exit 0
+fi
+echo "  WARNING: not installed: ${still[*]} (winetricks exit code $rc, see $LOG)"
+exit 1
+UMU_TRICKS_END
+chmod +x "$HOME/bin/umu-tricks"
+
 # ---------- vhdx-mount helper ----------
 echo "[2/8] Creating vhdx-mount helper"
 cat > "$HOME/bin/vhdx-mount" << 'VHDX_MOUNT_END'
@@ -1701,44 +1780,28 @@ fi
 
 # ---------- Windows runtimes in the shared Proton prefix (winetricks) ----------
 # Some games need .NET, Visual C++ runtimes or core fonts. They go into the one prefix
-# all games share (GAMEID=umu-default -> ~/Games/umu/umu-default), always with GE-Proton.
-# Runs once; it runs again only if the list below changes.
-#   MC_CONFIG_WINETRICKS=1 ./mc_config.sh   force a re-run
+# all games share (~/Games/umu/umu-default), always with GE-Proton. umu-tricks checks
+# winetricks' own list of installed packages and installs only the missing ones.
 #   MC_CONFIG_WINETRICKS=0 ./mc_config.sh   skip this step
 echo "[8/8] Windows runtimes in the Proton prefix (winetricks)"
-WT_VERBS="dotnet48 vcrun2010 vcrun2012 vcrun2013 vcrun2022 corefonts"
-WT_PREFIX="$HOME/Games/umu/umu-default"
-WT_MARK="$WT_PREFIX/.mc_config_winetricks"
-WT_LOG="$HOME/.cache/umu-winetricks.log"
-WT_MODE="${MC_CONFIG_WINETRICKS:-auto}"
-if [ "$WT_MODE" = 0 ]; then
+WT_VERBS="dotnet48 vcrun2005 vcrun2008 vcrun2010 vcrun2012 vcrun2013 vcrun2022 d3dx9 d3dcompiler_47 openal corefonts"
+if [ "${MC_CONFIG_WINETRICKS:-auto}" = 0 ]; then
     echo "  skipped (MC_CONFIG_WINETRICKS=0)"
-elif [ "$WT_MODE" != 1 ] && [ -f "$WT_MARK" ] && [ "$(cat "$WT_MARK")" = "$WT_VERBS" ]; then
-    echo "  already installed: $WT_VERBS"
 elif ! command -v umu-run >/dev/null; then
     echo "  skipped: umu-run not found"
-elif [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
-    echo "  skipped: the installers need a graphical session. Run the script again from a terminal on your desktop."
 else
-    echo "  installing: $WT_VERBS"
-    echo "  This can take 10-30 minutes the first time (dotnet48 is slow). Log: $WT_LOG"
-    echo "=== $(date) : winetricks -q $WT_VERBS" >> "$WT_LOG"
     # shellcheck disable=SC2086
-    env WINEPREFIX="$WT_PREFIX" GAMEID=umu-default PROTONPATH=GE-Proton \
-        umu-run winetricks -q $WT_VERBS 2>&1 | tee -a "$WT_LOG"
-    if [ "${PIPESTATUS[0]}" -eq 0 ]; then
-        mkdir -p "$WT_PREFIX" && echo "$WT_VERBS" > "$WT_MARK"
-        echo "  runtimes installed"
-    else
-        echo "  WARNING: winetricks failed (see $WT_LOG); it will be tried again next time"
-    fi
+    "$HOME/bin/umu-tricks" --quiet $WT_VERBS \
+        || echo "  WARNING: some runtimes are missing; they will be tried again next time"
 fi
+rm -f "$HOME/Games/umu/umu-default/.mc_config_winetricks"   # marker of older versions, no longer used
 
 # ---------- Verify ----------
 echo
 echo "---- Check ----"
 [ -x "$HOME/bin/umu-run-wrapper" ] && echo "OK wrapper" || echo "MISSING wrapper"
 [ -x "$HOME/bin/umu-gamescope" ] && echo "OK umu-gamescope" || echo "MISSING umu-gamescope"
+[ -x "$HOME/bin/umu-tricks" ] && echo "OK umu-tricks" || echo "MISSING umu-tricks"
 [ -x "$HOME/bin/vhdx-mount" ] && echo "OK vhdx-mount" || echo "MISSING vhdx-mount"
 [ -x "$HOME/bin/mc-extract" ] && echo "OK mc-extract" || echo "MISSING mc-extract"
 [ -x "$HOME/bin/mc-drop" ] && echo "OK mc-drop" || echo "MISSING mc-drop"
@@ -1750,6 +1813,8 @@ command -v umu-run >/dev/null && echo "OK umu-run" || echo "MISSING umu-run"
 command -v gamescope >/dev/null && echo "OK gamescope" || echo "MISSING gamescope"
 command -v mangohud >/dev/null && echo "OK mangohud" || echo "MISSING mangohud"
 command -v dragon-drop >/dev/null && echo "OK dragon-drop" || echo "MISSING dragon-drop (AUR)"
-[ -f "$WT_MARK" ] && [ "$(cat "$WT_MARK")" = "$WT_VERBS" ] && echo "OK winetricks runtimes" || echo "MISSING winetricks runtimes (see step 8)"
+WT_HAVE=$("$HOME/bin/umu-tricks" --list 2>/dev/null)
+WT_MISS=""; for v in $WT_VERBS; do printf '%s\n' $WT_HAVE | grep -qxF "$v" || WT_MISS="$WT_MISS $v"; done
+[ -z "$WT_MISS" ] && echo "OK winetricks runtimes" || echo "MISSING winetricks runtimes:$WT_MISS (see step 8)"
 echo "mc version: $(mc --version | head -n1)"
 echo "Done. Fully quit mc (F10) and start it again."
