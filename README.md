@@ -85,6 +85,8 @@ mc
 
 ## Generated configuration
 
+The helper commands are installed in `~/bin`. The script adds `~/bin` to your command search path, for fish with `fish_add_path` and for bash in `~/.bashrc`, so commands like `umu-tricks` or `vhdx-mount` work by name in new terminals.
+
 The script writes configuration to these locations:
 
 | Path | Purpose |

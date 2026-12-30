@@ -5,6 +5,14 @@ MC_CONF="$HOME/.config/mc"
 MC_DATA="$HOME/.local/share/mc"
 mkdir -p "$MC_CONF" "$MC_DATA" "$HOME/bin" "$HOME/.cache"
 
+# Make ~/bin commands (umu-tricks, vhdx-mount, ...) available by name in the shell
+if command -v fish >/dev/null; then
+    fish -c 'contains -- $HOME/bin $fish_user_paths; or fish_add_path -U $HOME/bin' 2>/dev/null
+fi
+if [ -f "$HOME/.bashrc" ] && ! grep -qs 'HOME/bin' "$HOME/.bashrc"; then
+    printf '\n# added by mc_config.sh\ncase ":$PATH:" in *":$HOME/bin:"*) ;; *) export PATH="$HOME/bin:$PATH" ;; esac\n' >> "$HOME/.bashrc"
+fi
+
 # ---------- umu-run wrapper ----------
 echo "[1/8] Creating umu-run wrapper"
 cat > "$HOME/bin/umu-run-wrapper" << 'UMU_WRAPPER_END'
