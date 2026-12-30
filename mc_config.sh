@@ -33,6 +33,55 @@ export PROTONPATH=GE-Proton
 export PRESSURE_VESSEL_FILESYSTEMS_RW=/mnt
 cd "$(dirname "$CLEAN_PATH")" || exit 1
 
+# Batch files (.bat / .cmd), e.g. GOG DOS games:
+#   @start "" /B DOSBox\DOSBox.exe -noconsole -conf game.conf
+# "start /B" would let the batch file end at once, and gamescope would close with it.
+# So the program line is taken out of the batch file and run directly (from the batch
+# file's folder). Batch files without such a line are run with cmd /c.
+case "${CLEAN_PATH,,}" in
+    *.bat|*.cmd)
+        mapfile -t CMD < <(python3 - "$CLEAN_PATH" <<'PY'
+import re, shlex, sys
+for raw in open(sys.argv[1], encoding="latin-1"):
+    line = raw.strip().lstrip("@").strip()
+    if not re.search(r"\.(exe|com)\b", line, re.I):
+        continue
+    if re.match(r"(?i)rem\b|::", line):
+        continue
+    had_start = bool(re.match(r"(?i)start\b", line))
+    if had_start:
+        line = line[5:].strip()
+    lex = shlex.shlex(line, posix=True)
+    lex.whitespace_split = True
+    lex.escape = ""                       # backslashes are path separators here
+    toks = list(lex)
+    workdir = ""
+    if had_start:
+        if line.startswith('"'):          # start "title" ...
+            toks = toks[1:]
+        while toks and toks[0].startswith("/"):
+            opt = toks.pop(0).lower()
+            if opt == "/d" and toks:      # /D <folder>: working directory of the program
+                workdir = toks.pop(0).replace("\\", "/")
+    if not toks:
+        continue
+    toks[0] = toks[0].replace("\\", "/")
+    print(workdir)                        # first line: working directory ("" = this folder)
+    print("\n".join(toks))
+    break
+PY
+)
+        WORKDIR=${CMD[0]:-}; CMD=("${CMD[@]:1}")
+        if (( ${#CMD[@]} )) && [[ -f "${CMD[0]}" ]]; then
+            PROG=$(realpath "${CMD[0]}")
+            [[ -n "$WORKDIR" && -d "$WORKDIR" ]] && cd "$WORKDIR"
+            echo "batch file: running ${CMD[*]} (in $PWD)"
+            exec mangohud umu-run "$PROG" "${CMD[@]:1}"
+        fi
+        echo "batch file: no program line found, running it with cmd /c"
+        exec mangohud umu-run cmd /c "$(basename "$CLEAN_PATH")" ;;
+esac
+
 exec mangohud umu-run "$CLEAN_PATH"
 UMU_WRAPPER_END
 chmod +x "$HOME/bin/umu-run-wrapper"
@@ -1648,6 +1697,9 @@ add_ext() {
 # setsid -f: detached from mc's terminal, so output doesn't cover the panels
 # (it goes to ~/.cache/gamescope.log) and the game keeps running if mc is closed
 add_ext exe         .exe  '~/bin/umu-gamescope %f' '' nocase
+# Batch files (e.g. GOG DOS games starting DOSBox): run the same way as .exe
+add_ext bat         .bat  '~/bin/umu-gamescope %f' '' nocase
+add_ext cmd         .cmd  '~/bin/umu-gamescope %f' '' nocase
 
 # Upgrade .exe launchers from older versions (fixed 4K gamescope, or the detached
 # umu-gamescope call) in any section, e.g. [exe] and [exe-upper]. umu-gamescope now runs in

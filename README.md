@@ -34,6 +34,7 @@ curl -fsSL https://raw.githubusercontent.com/sharicov/mc_config/main/mc_config.s
 - Installs `~/bin/vhdx_from_folder.sh`, which packs a folder into a VHDX (see [Creating a VHDX from a folder](#creating-a-vhdx-from-a-folder)).
 - Adds custom Midnight Commander executable associations:
   - `.exe` files open fullscreen in Gamescope at your monitor's resolution, through `umu-run-wrapper`.
+  - `.bat` / `.cmd` batch files are started the same way (e.g. GOG's DOS games, which start DOSBox from a batch file; see [Batch files](#batch-files-bat--cmd)).
   - `.vhdx` / `.vhd` disk images and `.iso` images are mounted with `vhdx-mount` (pressing Enter again offers to unmount).
   - `.pce` PC Engine ROMs open with the RetroArch Mednafen PCE core.
   - `.cdi` Dreamcast ROMs open with the RetroArch Flycast core.
@@ -105,6 +106,21 @@ The script writes configuration to these locations:
 | `~/bin/mc-drop` | Receives files dropped from other apps (F2 → I) |
 | `~/bin/vhdx_from_folder.sh` | Packs a folder into a VHDX |
 | `~/.cache/vhdx-mount/` | Records of which images are mounted where |
+
+## Batch files (.bat / .cmd)
+
+Some games start through a Windows batch file instead of an `.exe`, most often GOG's DOS games, which ship a Windows build of DOSBox:
+
+```bat
+@start "" /B DOSBox\DOSBox.exe -noconsole -conf witchaven-base.conf -conf witchaven-game.conf
+```
+
+Press **Enter** on the `.bat` (or `.cmd`) in mc, and it starts like an `.exe`: through Gamescope, in the shared Proton prefix, with the monitor selection.
+
+- The launcher reads the batch file and runs its program line (here `DOSBox\DOSBox.exe` with all its options) directly, from the batch file's folder. A plain `start "" /B …` would let the batch file end straight away, and Gamescope would close with it.
+- `start` options are handled: the window title, `/B`, `/WAIT`, `/MIN`, and `/D <folder>` (the working directory). `REM` lines are ignored.
+- Batch files without a program line (only `echo`, `copy`, …) are run with Wine's `cmd /c`.
+- The command that was run is logged in `~/.cache/umu-run-wrapper.log`.
 
 ## Gamescope resolution
 
