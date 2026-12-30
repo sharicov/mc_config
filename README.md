@@ -17,7 +17,8 @@ curl -fsSL https://raw.githubusercontent.com/sharicov/mc_config/main/mc_config.s
   - `mangohud`
   - `gamescope`
   - `vulkan-tools`, `xorg-xrandr` (detecting the monitor resolution for Gamescope)
-  - `firefox`, `7zip`, `unzip`, `xz`, `zstd`, `bzip2`, `xdg-utils` (HTML, archives and default-app opening)
+  - `firefox`, `xdg-utils` (HTML and default-app opening)
+  - `7zip`, `zip`, `unzip`, `xz`, `zstd`, `bzip2`, `lz4`, `lzip`, `lzop`, `cabextract`, `lhasa`, `arj`, `cpio` (archives)
   - `qemu-img` (provides `qemu-nbd`), `ntfs-3g`, `psmisc` and `rsync` (mounting and creating VHDX/VHD images)
 - Installs `dragon-drop` from the AUR when `yay` or `paru` is available (otherwise it tells you to install it)
 - Installs common Windows runtimes into the shared Proton prefix with winetricks (`dotnet48`, `vcrun2010`, `vcrun2012`, `vcrun2013`, `vcrun2022`, `corefonts`), once.
@@ -38,7 +39,10 @@ curl -fsSL https://raw.githubusercontent.com/sharicov/mc_config/main/mc_config.s
   - `.cdi` Dreamcast ROMs open with the RetroArch Flycast core.
   - `.html` / `.htm` files open in Firefox.
   - `.7z`, `.zip` and `.rar` archives (any letter case) open as virtual folders, with the archive viewer on F3. `.rar` is handled through `7z`.
-  - Tar archives (`.tar`, `.tar.gz`/`.tgz`, `.tar.bz2`, `.tar.xz`, `.tar.zst`) and `.deb` open as virtual folders.
+  - Tar archives (`.tar`, `.tar.gz`/`.tgz`, `.tar.bz2`, `.tar.xz`, `.tar.zst`, `.tar.lz4`, `.tar.lz`, `.tar.lzma`, `.tar.lzo`, `.tar.Z`) and `.deb` open as virtual folders.
+  - More archive formats open as virtual folders through 7-Zip, with F3 listing the contents: `.cab`, `.arj`, `.lzh`/`.lha`, `.cpio`, `.wim`, `.xar`, `.dmg`, `.msi`, `.chm`, `.rpm`, `.zipx`.
+  - Zip-based formats open as virtual folders: `.jar`, `.war`, `.apk`, `.xpi`, `.ipa`, `.nupkg`, `.whl`.
+  - Single compressed files (`.gz`, `.bz2`, `.xz`, `.zst`, `.lz4`, `.lzma`, `.lz`, `.Z`) show their decompressed content in the viewer.
   - PDF, e-books, Office/OpenDocument files, images, video, audio and `.torrent` files open with your default app via `xdg-open`.
   - `.url` shortcut files open their link in the default browser.
   - `.md` / `.markdown` files open in Midnight Commander's built-in text viewer (like F3; **F4** still edits them).
@@ -234,12 +238,12 @@ vhdx-mount -l                    # list mounted images
 
 ## Extracting archives
 
-Pressing **Enter** on a `.rar`, `.zip`, `.7z` or tar archive opens it as a folder inside mc, which is fine for looking around or taking out a few files. For unpacking a whole archive (e.g. a game), use **F2 → X** instead:
+Pressing **Enter** on an archive (`.rar`, `.zip`, `.7z`, tar, `.cab`, `.msi`, …) opens it as a folder inside mc, which is fine for looking around or taking out a few files. For unpacking a whole archive (e.g. a game), use **F2 → X** instead:
 
 1. Open the destination folder in the **other** panel.
 2. Put the cursor on the archive and press **F2 → X**.
 
-The whole archive is extracted in one go with `7z` (tar archives with `tar`), with a progress display. If files already exist, 7z asks what to do. For multi-part archives, use it on the first part (`.part1.rar`, `.rar` or `.001`).
+The whole archive is extracted in one go with `7z` (tar archives with `tar`), with a progress display. This works for every archive format listed above. Single compressed files (`.gz`, `.xz`, `.zst`, …) are decompressed into the other panel; you're asked before an existing file is overwritten. If files already exist, 7z asks what to do. For multi-part archives, use it on the first part (`.part1.rar`, `.rar` or `.001`).
 
 Why not copy out of the archive view with F5? mc then extracts every file separately, which is very slow for big "solid" RAR archives. It can also fail with `EXTFS virtual file system: shell-init: error retrieving current directory`. That error means the folder mc was started in, or was last in, no longer exists, for example after it was renamed or an image was unmounted. Restarting mc fixes that error.
 

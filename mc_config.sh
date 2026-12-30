@@ -814,6 +814,7 @@ cat > "$HOME/bin/mc-extract" << 'MC_EXTRACT_END'
 #!/bin/bash
 # mc-extract ARCHIVE TARGET_FOLDER
 # Extract a whole archive into TARGET_FOLDER in one go (used by mc's F2 -> X).
+# Single compressed files (.gz, .xz, .zst, ...) are decompressed there.
 # Much faster and more reliable than copying files out of mc's archive view,
 # which runs a separate extraction for every file.
 set -u
@@ -842,11 +843,31 @@ echo "Extracting: $(basename -- "$arc")"
 echo "        to: $dest"
 echo
 
+# single compressed file: decompress "name.ext" to "name" with the matching tool
+decompress_one() {   # tool...
+    local base out
+    base=$(basename -- "$arc"); out="$dest/${base%.*}"
+    if [[ -e "$out" ]]; then
+        read -rn1 -p "$(basename -- "$out") already exists. Overwrite? [y/N] " a; echo
+        [[ "$a" == [yY] ]] || { echo "Skipped."; return 1; }
+    fi
+    command -v "$1" >/dev/null || { echo "ERROR: '$1' not found." >&2; return 1; }
+    "$@" < "$arc" > "$out" && echo "Decompressed: $(basename -- "$out")"
+}
+
 case "${arc,,}" in
-    *.tar|*.tar.gz|*.tgz|*.tar.bz2|*.tbz2|*.tar.xz|*.txz|*.tar.zst|*.tzst)
-        # a dot per ~20 MB so you can see it's working
-        tar -xf "$arc" -C "$dest" --checkpoint=2000 --checkpoint-action=dot
+    *.tar|*.tar.gz|*.tgz|*.tar.bz2|*.tbz2|*.tar.xz|*.txz|*.tar.zst|*.tzst|*.tar.lz4|*.tar.lz|*.tlz|*.tar.lzma|*.tar.lzo|*.tar.z|*.taz)
+        # tar picks the decompressor itself; a dot per ~20 MB so you can see it's working
+        tar -xaf "$arc" -C "$dest" --checkpoint=2000 --checkpoint-action=dot
         rc=$?; echo ;;
+    *.gz|*.z)   decompress_one gzip -dc;   rc=$? ;;
+    *.bz2)      decompress_one bzip2 -dc;  rc=$? ;;
+    *.xz)       decompress_one xz -dc;     rc=$? ;;
+    *.lzma)     decompress_one xz --format=lzma -dc; rc=$? ;;
+    *.zst)      decompress_one zstd -dcq;  rc=$? ;;
+    *.lz4)      decompress_one lz4 -dc;    rc=$? ;;
+    *.lz)       decompress_one lzip -dc;   rc=$? ;;
+    *.lzo)      decompress_one lzop -dc;   rc=$? ;;
     *)
         command -v 7z >/dev/null || die "7z not found. Install it: sudo pacman -S 7zip"
         # -bsp1: progress percentage. 7z asks before overwriting existing files.
@@ -1651,7 +1672,21 @@ add_group() {
 }
 
 # Tar archives (browse as folders)
-add_group tar "tar tar.gz tgz tar.bz2 tbz2 tar.xz txz tar.zst tzst" '%cd %p/utar://'
+add_group tar "tar tar.gz tgz tar.bz2 tbz2 tar.xz txz tar.zst tzst tar.lz4 tar.lz tlz tar.lzma tar.lzo tar.Z taz" '%cd %p/utar://'
+# More archive formats, opened through 7-Zip (F3 lists the contents)
+add_group archive7z "cab arj lzh lha cpio wim xar dmg msi chm rpm zipx" '%cd %p/u7z://' '%view{ascii} 7z l %f'
+# Zip-based formats (Java, Android, Firefox add-ons, iOS, NuGet, Python wheels)
+add_group zipbased "jar war apk xpi ipa nupkg whl" '%cd %p/uzip://' '%view{ascii} unzip -l %f'
+# Single compressed files: Enter shows the decompressed content, F2 -> X decompresses
+# (after the tar entries above, so .tar.gz etc. still open as folders)
+add_ext gzip-single  .gz   '%view{ascii} gzip -dc %f'  '' nocase
+add_ext bzip2-single .bz2  '%view{ascii} bzip2 -dc %f' '' nocase
+add_ext xz-single    .xz   '%view{ascii} xz -dc %f'    '' nocase
+add_ext zstd-single  .zst  '%view{ascii} zstd -dcq %f' '' nocase
+add_ext lz4-single   .lz4  '%view{ascii} lz4 -dc %f'   '' nocase
+add_ext lzma-single  .lzma '%view{ascii} xz --format=lzma -dc %f' '' nocase
+add_ext lzip-single  .lz   '%view{ascii} lzip -dc %f'  '' nocase
+add_ext compress-single .Z '%view{ascii} gzip -dc %f'
 # Disc images and packages
 # ISO images: Enter mounts read-only at /mnt/iso/<name>; Enter again offers to unmount.
 # Older versions opened ISOs as a virtual folder inside mc: switch those to mounting first,
@@ -1739,9 +1774,11 @@ fi
 # Extract the archive under the cursor into the other panel's folder (shown only on archives)
 if ! grep -qF 'mc-extract' "$MC_MENU"; then
     printf '\n%s\nX       Extract archive to the other panel\x27s folder\n\t%s\n' \
-        '+ f *.rar | f *.RAR | f *.zip | f *.ZIP | f *.7z | f *.7Z | f *.001 | f *.tar | f *.tar.* | f *.tgz | f *.tbz2 | f *.txz | f *.tzst | f *.TAR*' \
+        '+ f *.rar | f *.RAR | f *.zip | f *.ZIP | f *.7z | f *.7Z | f *.001 | f *.tar | f *.tar.* | f *.tgz | f *.tbz2 | f *.txz | f *.tzst | f *.tlz | f *.taz | f *.TAR* | f *.cab | f *.CAB | f *.arj | f *.ARJ | f *.lzh | f *.LZH | f *.lha | f *.cpio | f *.wim | f *.xar | f *.dmg | f *.msi | f *.MSI | f *.chm | f *.rpm | f *.zipx | f *.jar | f *.war | f *.apk | f *.xpi | f *.ipa | f *.nupkg | f *.whl | f *.gz | f *.bz2 | f *.xz | f *.zst | f *.lz4 | f *.lzma | f *.lz | f *.lzo | f *.Z' \
         '~/bin/mc-extract %f %D' >> "$MC_MENU"
 fi
+# Older X entries listed fewer archive types: replace that condition line
+sed -i 's#^+ f \*\.rar | f \*\.RAR | f \*\.zip .* f \*\.TAR\*$#'"$(printf '%s' '+ f *.rar | f *.RAR | f *.zip | f *.ZIP | f *.7z | f *.7Z | f *.001 | f *.tar | f *.tar.* | f *.tgz | f *.tbz2 | f *.txz | f *.tzst | f *.tlz | f *.taz | f *.TAR* | f *.cab | f *.CAB | f *.arj | f *.ARJ | f *.lzh | f *.LZH | f *.lha | f *.cpio | f *.wim | f *.xar | f *.dmg | f *.msi | f *.MSI | f *.chm | f *.rpm | f *.zipx | f *.jar | f *.war | f *.apk | f *.xpi | f *.ipa | f *.nupkg | f *.whl | f *.gz | f *.bz2 | f *.xz | f *.zst | f *.lz4 | f *.lzma | f *.lz | f *.lzo | f *.Z' | sed 's/[#&*]/\\&/g')"'#' "$MC_MENU"
 # Drop files from other apps (file manager, browser) into mc's current folder
 add_menu 'mc-drop' \
     'I       Drop files here from other apps (dragon-drop)' '~/bin/mc-drop %d'
@@ -1752,7 +1789,8 @@ add_menu 'dragon-drop' \
 # ---------- Packages (last, non-fatal) ----------
 echo "[7/8] Installing packages"
 PKGS=(retroarch umu-launcher mangohud gamescope mc vulkan-tools firefox 7zip unzip xdg-utils
-      xz zstd bzip2 qemu-img ntfs-3g psmisc rsync xorg-xrandr python)
+      xz zstd bzip2 qemu-img ntfs-3g psmisc rsync xorg-xrandr python
+      zip cabextract lhasa arj cpio lz4 lzip lzop)
 # "libretro" is a package group: list its members, so each can be checked on its own
 mapfile -t GROUP_PKGS < <(pacman -Sgq libretro 2>/dev/null)
 (( ${#GROUP_PKGS[@]} )) || echo "WARNING: package group 'libretro' not found (sync the database: sudo pacman -Sy)"
