@@ -51,13 +51,15 @@ curl -fsSL https://raw.githubusercontent.com/sharicov/mc_config/main/mc_config.s
 - Adds Midnight Commander user-menu entries (F2):
   - **V**: open the current file on VirusTotal using its SHA-256 hash
   - **W**: run the current `.exe` with Gamescope + umu
-  - **M**: mount the current disk image **read-write**
+  - **O**: open the current disk image or ISO: mount it read-only and go into its folder
+  - **M**: mount the current disk image **read-write** and go into its folder
   - **C**: create a VHDX from the folder under the cursor (only shown on folders)
   - **D**: unmount the selected disk image or ISO
   - **U**: unmount everything mounted under `/mnt/vhdx` and `/mnt/iso`, wherever the cursor is
+  - **Z**: zip the selected files and folders (or the one under the cursor) into the other panel's folder (see [Zipping files](#zipping-files))
   - **X**: extract the archive under the cursor into the other panel's folder (only shown on archives; see [Extracting archives](#extracting-archives))
   - **G**: drag the selected files into a browser
-  - **I**: drop files from other apps into the current folder (see [Drag and drop](#drag-and-drop)) (see [Drag and drop](#drag-and-drop))
+  - **I**: drop files from other apps into the current folder (see [Drag and drop](#drag-and-drop))
 
 ## Requirements
 
@@ -104,6 +106,8 @@ The script writes configuration to these locations:
 | `~/bin/vhdx-mount` | VHDX/VHD mount helper |
 | `~/bin/mc-extract` | Extracts an archive in one go (F2 → X) |
 | `~/bin/mc-drop` | Receives files dropped from other apps (F2 → I) |
+| `~/bin/mc-zip` | Zips the selection into the other panel's folder (F2 → Z) |
+| `~/.config/fish/conf.d/mc-follow.fish`, a block in `~/.bashrc` / `~/.zshrc` | Prompt hook that lets mc's panel follow a mounted image (only active inside mc) |
 | `~/bin/vhdx_from_folder.sh` | Packs a folder into a VHDX |
 | `~/.cache/vhdx-mount/` | Records of which images are mounted where |
 
@@ -135,7 +139,7 @@ Pressing **Enter** on an `.exe` (or **F2 → W**) runs `~/bin/umu-gamescope`. It
   │    Cancel                                       │
   │                                                 │
   │  Starting on HISENSE 4K in 5 s                  │
-  │  ↑↓ choose · Enter start · Esc cancel           │
+  │  ↑↓ or mouse · Enter/click start · Esc cancel   │
   └─────────────────────────────────────────────────┘
   ```
   - The **primary** monitor is on top, then the other monitors from left to right, then **Cancel**. Primary is:
@@ -144,8 +148,9 @@ Pressing **Enter** on an `.exe` (or **F2 → W**) runs `~/bin/umu-gamescope`. It
     3. otherwise the **top-left** monitor of your monitor layout (position 0,0).
 
     The mouse position is not used.
-  - Without input, the game starts on the primary monitor after **5 seconds**. Any key stops the countdown.
+  - Without input, the game starts on the primary monitor after **5 seconds**. Any key, or choosing with the mouse, stops the countdown.
   - **↑ / ↓** choose, **Enter** starts, **Esc** (or Cancel) doesn't start the game.
+  - With the **mouse**: click a monitor to start the game there (clicking Cancel cancels). Pointing at a line highlights it, and the wheel moves the selection.
   - Monitor names are the ones the monitors report themselves (from their EDID).
   - Hyprland normally opens new windows on the monitor with the **mouse pointer**. So on **Hyprland** the launcher lets Hyprland itself start Gamescope with a window rule for the chosen monitor (`hl.dsp.exec_cmd(…, { monitor = "DP-1" })` on Hyprland 0.55+, `exec [monitor DP-1] …` on older versions), and the game opens there, wherever the mouse is. If Hyprland refuses the rule, the game starts normally with a short note. On other desktops the window opens where the pointer is, so move it to the monitor you choose.
 
@@ -195,16 +200,30 @@ Re-running the script upgrades `.exe` entries and the **W** menu entry from olde
 
 Keep a game install packed as a single `.vhdx` file (for example one made with the VhdxFromFolder scripts) and run it straight from mc.
 
-1. In mc, select the `.vhdx` and press **Enter**. Enter your `sudo` password if asked.
-2. The image is mounted **read-only** at `/mnt/vhdx/<image name>`. Jump there with the hotlist (`Ctrl+\`).
-3. Press **Enter** on the game's `.exe` to start it as usual.
-4. When you're done, close the game, then press **Enter** on the `.vhdx` again and answer **y** to unmount. You can also use **F2 → D** with the cursor on the `.vhdx`, on its folder under `/mnt/vhdx`, or on `/mnt/vhdx` itself (which unmounts everything), or use **F2 → U** to unmount everything.
+1. In mc, put the cursor on the `.vhdx` and press **F2 → O** (or just **Enter**).
+2. A dialog box asks for your `sudo` password if needed, then shows progress and the result:
+   ```
+   ┌───────────── Mount image ──────────────┐
+   │  My Game.vhdx                          │
+   │  → /mnt/vhdx/My Game  (read-only)      │
+   │                                        │
+   │  Password: ******▏                     │
+   │                                        │
+   │  Enter confirm · Esc cancel            │
+   └────────────────────────────────────────┘
+   ```
+   The image is mounted **read-only** at `/mnt/vhdx/<image name>`.
+3. With **F2 → O** (or **F2 → M**), the panel goes straight into the mounted folder. With **Enter**, the panel stays where it is (see the note below). Jump there with the hotlist (`Ctrl+\`).
+4. Press **Enter** on the game's `.exe` to start it as usual.
+5. When you're done, close the game and press **F2 → D**. This works with the cursor on the `.vhdx`, anywhere inside its folder under `/mnt/vhdx` (the panel then goes back to the folder the image is in), or on `/mnt/vhdx` itself (which unmounts everything). **Enter** on the `.vhdx` again also offers to unmount it, and **F2 → U** unmounts everything.
+
+> **Why Enter doesn't go into the folder:** mc runs file-type actions (Enter) outside its own shell, so nothing they do can move the panel. F2-menu commands run in mc's shell, and afterwards mc moves the panel to wherever that shell is. A small prompt hook installed by the setup (fish, bash or zsh; active only inside mc) takes the shell into the mounted folder, or out of it when unmounting. mc's shell support (the default, "subshell") must be on.
 
 Read-only is the safe default. Proton keeps saves and settings in the prefix (`compatdata`), not in the game folder, and with a read-only mount there's never data waiting to be written to the image. If a game or mod really needs to write to its own folder, use **F2 → M** to mount it read-write.
 
 ### ISO images
 
-`.iso` files (any letter case) work the same way: press **Enter** to mount, Enter again (or **F2 → D**) to unmount.
+`.iso` files (any letter case) work the same way: **F2 → O** (or **Enter**) to mount, **F2 → D** (or Enter again) to unmount.
 
 - ISOs are mounted at `/mnt/iso/<image name>`, always **read-only**. **F2 → M** mounts them read-only too.
 - UDF is tried first (common on game DVDs, supports long file names), then ISO 9660. Hybrid ISOs, such as Linux installers, work too.
@@ -251,8 +270,19 @@ vhdx-mount -l                    # list mounted images
 ### Safety notes
 
 - **Always unmount before disconnecting**, which `vhdx-mount -u` does for you. Never `kill` a `qemu-nbd` process, and never pull the plug on an image mounted read-write. Interrupting it can leave the kernel's nbd device hung until the next reboot.
-- If unmounting says the image is *still in use*, close the game, and any terminal or mc panel that's inside `/mnt/vhdx/...` or `/mnt/iso/...`, then try again.
+- Unmounting from inside the image's folder (**F2 → D** or **F2 → U** in mc) works: if mc itself is the only thing using the folder, the image is unmounted right away, the panel moves out, and the disk is detached in the background as soon as mc has left. The image is still never detached while a file system on it is in use.
+- If the dialog says the image is *still in use (by …)*, it names what is using it (the game, or another terminal inside `/mnt/vhdx/...`). Close that and try again.
 - To skip the password prompt, you can allow passwordless `sudo` for `qemu-nbd`, `mount`, `umount`, `losetup`, `modprobe` and `ntfs-3g` in a sudoers drop-in. That's optional and up to you.
+
+## Zipping files
+
+**F2 → Z** zips the selected files and folders into the **other panel's** folder. Select several with **Insert** (or `+`); with nothing selected, it zips the file or folder under the cursor.
+
+- The name is suggested and can be edited before it starts: `<name>.zip` for one item (a file loses its extension, `Game.iso` → `Game.zip`), or `<current folder>.zip` for several.
+- Folders are zipped with everything in them, keeping their names inside the zip.
+- An existing zip is never overwritten without asking.
+- Uses `7z` (progress in percent) and falls back to `zip`.
+- The other panel must be a normal local folder, not the inside of an archive or a remote (`sftp://`) panel.
 
 ## Extracting archives
 

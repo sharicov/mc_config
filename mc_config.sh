@@ -13,6 +13,45 @@ if [ -f "$HOME/.bashrc" ] && ! grep -qs 'HOME/bin' "$HOME/.bashrc"; then
     printf '\n# added by mc_config.sh\ncase ":$PATH:" in *":$HOME/bin:"*) ;; *) export PATH="$HOME/bin:$PATH" ;; esac\n' >> "$HOME/.bashrc"
 fi
 
+# ---------- Let mc's panel follow vhdx-mount (F2 -> M / O / D) ----------
+# mc runs F2-menu commands in its own shell and afterwards moves the panel to that
+# shell's folder. This prompt hook (active only inside mc) cd's to the folder that
+# vhdx-mount leaves in $XDG_RUNTIME_DIR/mc-cd.<uid>.<mc session>.
+if command -v fish >/dev/null 2>&1; then
+    mkdir -p "$HOME/.config/fish/conf.d"
+    cat > "$HOME/.config/fish/conf.d/mc-follow.fish" << 'MC_FOLLOW_FISH_END'
+# added by mc_config.sh: inside mc, go to the folder vhdx-mount asked for
+if set -q MC_SID
+    set -l __mc_dir /tmp
+    set -q XDG_RUNTIME_DIR; and set __mc_dir $XDG_RUNTIME_DIR
+    set -g __mc_cd_file $__mc_dir/mc-cd.(id -u).$MC_SID
+    function __mc_follow --on-event fish_prompt
+        if test -f $__mc_cd_file
+            read -l d < $__mc_cd_file
+            rm -f $__mc_cd_file
+            test -d "$d"; and cd "$d"
+        end
+    end
+end
+MC_FOLLOW_FISH_END
+fi
+MC_FOLLOW_SH='
+# added by mc_config.sh (mc-follow): inside mc, go to the folder vhdx-mount asked for
+if [ -n "$MC_SID" ]; then
+    __mc_follow() {
+        local f="${XDG_RUNTIME_DIR:-/tmp}/mc-cd.$(id -u).$MC_SID" d
+        [ -f "$f" ] || return 0
+        d=$(cat "$f"); rm -f "$f"; [ -d "$d" ] && cd "$d"
+        return 0
+    }
+    if [ -n "$ZSH_VERSION" ]; then precmd_functions=(__mc_follow $precmd_functions)
+    else PROMPT_COMMAND="__mc_follow${PROMPT_COMMAND:+;$PROMPT_COMMAND}"; fi
+fi'
+for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
+    [ -f "$rc" ] || continue
+    grep -qs 'mc-follow' "$rc" || printf '%s\n' "$MC_FOLLOW_SH" >> "$rc"
+done
+
 # ---------- umu-run wrapper ----------
 echo "[1/8] Creating umu-run wrapper"
 cat > "$HOME/bin/umu-run-wrapper" << 'UMU_WRAPPER_END'
@@ -197,6 +236,8 @@ choose_monitor() {
     title=" Start the game on which monitor? "
     (( w + 6 < ${#title} + 4 )) && w=$(( ${#title} - 2 ))
     w=$(( w + 6 ))                               # inner width
+    local hint="↑↓ or mouse · Enter/click start · Esc cancel"
+    (( w < ${#hint} + 3 )) && w=$(( ${#hint} + 3 ))
     rows=$(tput lines 2>/dev/null || echo 24); cols=$(tput cols 2>/dev/null || echo 80)
     top=$(( (rows - n - 7) / 2 )); (( top < 1 )) && top=1
     left=$(( (cols - w - 2) / 2 )); (( left < 1 )) && left=1
@@ -223,12 +264,17 @@ choose_monitor() {
             t=""
         fi
         at $(( ${#items[@]} + 2 )); printf '│  %s│' "$(padr "${t:0:$(( w - 2 ))}" $(( w - 2 )))"
-        at $(( ${#items[@]} + 3 )); printf '│  %s│' "$(padr "↑↓ choose · Enter start · Esc cancel" $(( w - 2 )))"
+        at $(( ${#items[@]} + 3 )); printf '│  %s│' "$(padr "$hint" $(( w - 2 )))"
         at $(( ${#items[@]} + 4 )); printf '└%s┘' "$(hline)"
     }
 
-    printf '\e[?25l\e[2J'                         # hide cursor, clear screen
-    trap 'printf "\e[?25h\e[0m\e[2J\e[H"; exit 130' INT TERM
+    # mouse: click a line to pick it, wheel moves, hovering highlights (SGR reports)
+    local saved_stty; saved_stty=$(stty -g 2>/dev/null)
+    stty -echo -icanon 2>/dev/null
+    printf '\e[?25l\e[2J\e[?1000h\e[?1003h\e[?1006h'   # hide cursor, clear, mouse on
+    restore_tty() { printf '\e[?1006l\e[?1003l\e[?1000l\e[?25h\e[0m\e[2J\e[H'; stty "$saved_stty" 2>/dev/null; }
+    trap 'restore_tty; exit 130' INT TERM
+    local seq mb mx my mrow
     while :; do
         draw
         if (( count > 0 )); then
@@ -237,18 +283,38 @@ choose_monitor() {
                 (( count == 0 )) && { PICK=0; break; }
                 continue
             fi
-            count=-1                             # any key stops the countdown
         else
             IFS= read -rsn1 key
         fi
+        if [[ "$key" == $'\e' ]]; then
+            rest=""
+            IFS= read -rsn2 -t 0.05 rest
+            if [[ "$rest" == '[<' ]]; then         # mouse: ESC [ < button ; x ; y M|m
+                seq=""
+                while IFS= read -rsn1 -t 0.05 key; do seq+=$key; [[ "$key" == [Mm] ]] && break; done
+                IFS=';' read -r mb mx my <<<"${seq%[Mm]}"
+                mrow=$(( my - top - 1 ))           # which line of the list
+                if (( mx < left || mx > left + w + 1 || mrow < 0 || mrow > n )); then mrow=-1; fi
+                case "$mb" in
+                    0)  if [[ "$seq" == *M ]] && (( mrow >= 0 )); then   # left click
+                            if (( mrow == n )); then PICK=-1; else PICK=$mrow; fi; break
+                        fi ;;
+                    64) (( sel > 0 )) && sel=$(( sel - 1 )); count=-1 ;;  # wheel up
+                    65) (( sel < n )) && sel=$(( sel + 1 )); count=-1 ;;  # wheel down
+                    3[2-9]) if (( mrow >= 0 && mrow != sel )); then sel=$mrow; count=-1; fi ;;  # hover
+                esac
+                continue
+            fi
+            count=-1                               # any key stops the countdown
+            case "$rest" in
+                '[A') (( sel > 0 )) && sel=$(( sel - 1 )) ;;
+                '[B') (( sel < n )) && sel=$(( sel + 1 )) ;;
+                '')   PICK=-1; break ;;
+            esac
+            continue
+        fi
+        count=-1
         case "$key" in
-            $'\e')                                # arrow key, or Esc alone
-                IFS= read -rsn2 -t 0.05 rest
-                case "$rest" in
-                    '[A') (( sel > 0 )) && sel=$(( sel - 1 )) ;;
-                    '[B') (( sel < n )) && sel=$(( sel + 1 )) ;;
-                    '')   PICK=-1; break ;;
-                esac ;;
             k|K) (( sel > 0 )) && sel=$(( sel - 1 )) ;;
             j|J) (( sel < n )) && sel=$(( sel + 1 )) ;;
             q|Q) PICK=-1; break ;;
@@ -256,7 +322,7 @@ choose_monitor() {
         esac
     done
     trap - INT TERM
-    printf '\e[?25h\e[0m\e[2J\e[H'                # show cursor again, clear
+    restore_tty                                    # mouse off, cursor back, clear
 }
 
 size=$GAMESCOPE_SIZE
@@ -489,14 +555,169 @@ ISO_BASE=/mnt/iso       # .iso
 STATE="$HOME/.cache/vhdx-mount"
 mkdir -p "$STATE"
 
+ORIG_PWD=$(pwd -P 2>/dev/null)      # where mc's panel was when we were started
+
+# ---------- dialog box (same look as the monitor chooser) ----------
+# With a terminal, everything is shown in one centered box: the password prompt,
+# progress, and the result. Command output goes to $STATE/last.log instead.
+UI=0          # 1 once the box is on screen
+CAN_UI=0; [[ -t 0 && -t 1 && -z "${VHDX_NO_UI:-}" && "${TERM:-dumb}" != dumb ]] && CAN_UI=1
+UI_TITLE=" Disk image "; UI_HEAD=(); MSGS=()
+ui_start() {
+    (( CAN_UI && ! UI )) || return 0
+    UI=1
+    UI_STTY=$(stty -g 2>/dev/null)
+    stty -echo -icanon 2>/dev/null       # keys go straight to the box, never echoed
+    exec 3>&1 >"$STATE/last.log" 2>&1
+    printf '\e[?25l' >&3
+    trap 'stty "$UI_STTY" 2>/dev/null; printf "\e[?25h\e[0m\e[2J\e[H" >&3' EXIT
+    trap 'exit 130' INT TERM
+}
+# ui_draw FOOTER LINE... : header lines, a blank line, the given lines, the footer
+ui_draw() {
+    (( UI )) || return 0
+    local foot=$1; shift
+    local LC_ALL=C.UTF-8 rows=24 cols=80 sz w=40 top left l out="" t pad i s
+    sz=$(stty size 2>/dev/null) && read -r rows cols <<<"$sz"
+    local max=$(( cols - 6 )); (( max < 20 )) && max=20
+    local -a raw=("${UI_HEAD[@]}") L=()
+    (( ${#UI_HEAD[@]} && $# )) && raw+=("")
+    raw+=("$@")
+    [[ -n "$foot" ]] && raw+=("" "$foot")
+    for l in "${raw[@]}"; do                      # wrap long lines (paths, errors)
+        while (( ${#l} > max - 4 )); do L+=("${l:0:$(( max - 4 ))}"); l="  ${l:$(( max - 4 ))}"; done
+        L+=("$l")
+    done
+    for l in "${L[@]}"; do (( ${#l} + 4 > w )) && w=$(( ${#l} + 4 )); done
+    (( ${#UI_TITLE} + 4 > w )) && w=$(( ${#UI_TITLE} + 4 ))
+    top=$(( (rows - ${#L[@]} - 2) / 2 )); (( top < 1 )) && top=1
+    left=$(( (cols - w - 2) / 2 )); (( left < 1 )) && left=1
+    printf -v s '%*s' "$w" ''; s=${s// /─}
+    pad=$(( (w - ${#UI_TITLE}) / 2 ))
+    out+=$(printf '\e[2J\e[%d;%dH┌%s%s%s┐' "$top" "$left" "${s:0:pad}" "$UI_TITLE" "${s:0:$(( w - pad - ${#UI_TITLE} ))}")
+    i=1
+    for l in "${L[@]}"; do
+        out+=$(printf '\e[%d;%dH│  %s%*s│' "$(( top + i ))" "$left" "$l" "$(( w - 2 - ${#l} ))" '')
+        i=$(( i + 1 ))
+    done
+    out+=$(printf '\e[%d;%dH└%s┘' "$(( top + i ))" "$left" "$s")
+    printf '%s' "$out" >&3
+}
+# Add lines to the result (multi-line text: one line each, indentation dropped)
+say() {
+    echo "$*"
+    local l
+    while IFS= read -r l; do l="${l#"${l%%[![:space:]]*}"}"; MSGS+=("$l"); done <<<"$*"
+}
+status() { echo "$*"; ui_draw "" "${MSGS[@]}" "$*"; }     # progress line
+read_key() {   # one key; Esc sequences (arrows, mouse) are read whole. Sets KEY.
+    local rest=""
+    IFS= read -rsn1 KEY || KEY=$'\e'
+    if [[ "$KEY" == $'\e' ]]; then
+        while IFS= read -rsn1 -t 0.03 c; do rest+=$c; done
+        [[ -n "$rest" ]] && KEY="seq"
+    fi
+}
 pause() {
-    if [[ -t 0 && -z "${VHDX_NO_PAUSE:-}" ]]; then
+    if (( UI )); then
+        ui_draw "any key: close" "${MSGS[@]}"
+        read_key
+    elif [[ -t 0 && -z "${VHDX_NO_PAUSE:-}" ]]; then
         read -rsn1 -p "Press any key to return..." || true
         echo
     fi
 }
-die()  { echo "ERROR: $*" >&2; pause; exit 1; }
+die()  {
+    if (( UI )); then echo "ERROR: $*"; say "✗ $*" >/dev/null; else echo "ERROR: $*" >&2; fi
+    pause; exit 1
+}
 need() { command -v "$1" >/dev/null 2>&1 || die "'$1' not found. Install it: sudo pacman -S $2"; }
+confirm() {    # question -> yes?
+    if (( UI )); then
+        ui_draw "Enter yes · Esc no" "${MSGS[@]}" "$1"
+        read_key; [[ "$KEY" == "" || "$KEY" == [yY] ]]
+    elif [[ -t 0 ]]; then
+        local reply; read -rn1 -p "$1 [y/N] " reply; echo; [[ "$reply" == [yY] ]]
+    else
+        return 1
+    fi
+}
+
+# sudo, with the password typed into the box (3 tries; Esc cancels)
+ensure_sudo() {   # reason
+    sudo -n true 2>/dev/null && return 0
+    if (( ! UI )); then sudo -v || die "$1"; return 0; fi
+    local pw stars err="" tries=0
+    while (( tries < 3 )); do
+        pw=""
+        while :; do
+            printf -v stars '%*s' "${#pw}" ''
+            ui_draw "Enter confirm · Esc cancel" "${MSGS[@]}" "Password: ${stars// /*}▏" ${err:+"$err"}
+            read_key
+            case "$KEY" in
+                "")           break ;;
+                $'\e')        exit 0 ;;
+                seq)          ;;
+                $'\x7f'|$'\b') pw=${pw%?} ;;
+                *)            pw+=$KEY ;;
+            esac
+        done
+        ui_draw "" "${MSGS[@]}" "Checking..."
+        if printf '%s\n' "$pw" | sudo -S -p '' -v 2>/dev/null; then return 0; fi
+        tries=$(( tries + 1 )); err="Wrong password, try again."
+    done
+    die "Wrong password (3 tries)."
+}
+
+# ---------- mc: let the panel follow ----------
+# mc runs F2-menu commands in its shell and then moves the panel to wherever that
+# shell is. A prompt hook (installed by mc_config.sh) cd's to the folder left here.
+mc_cd() {
+    [[ -n "${MC_SID:-}" && -d "$1" ]] || return 1
+    printf '%s\n' "$1" > "${XDG_RUNTIME_DIR:-/tmp}/mc-cd.$(id -u).$MC_SID"
+}
+inside() { [[ -n "$1" && ( "$ORIG_PWD" == "$1" || "$ORIG_PWD" == "$1"/* ) ]]; }
+
+# Umount a folder. If the only things keeping it busy are this mc (its shell sits
+# in the folder), it's let go lazily: mc leaves the folder right after, and the
+# disk is detached in the background once the file system is really released.
+# Sets LAZY_DEV (device to wait for) or BUSY_BY (who is using it).
+try_umount() {
+    local mp=$1 pids p anc=" " comm others=""
+    LAZY_DEV=""; BUSY_BY=""
+    cd / 2>/dev/null
+    sudo umount "$mp" 2>/dev/null && return 0
+    if command -v fuser >/dev/null; then
+        pids=$(sudo fuser -m "$mp" 2>/dev/null)
+        p=$$; while [[ -n "$p" && "$p" != 0 && "$p" != 1 ]]; do
+            anc+="$p "; p=$(awk '{print $4}' "/proc/$p/stat" 2>/dev/null)
+        done
+        for p in $pids; do
+            [[ "$anc" == *" $p "* ]] && continue
+            comm=$(cat "/proc/$p/comm" 2>/dev/null || echo "?")
+            others+="${others:+, }$comm ($p)"
+        done
+        if [[ -z "$others" && -n "$pids" && -n "${MC_SID:-}" ]] && inside "$mp"; then
+            LAZY_DEV=$(printf '%b' "$(findmnt -rno SOURCE --mountpoint "$mp" | head -n1)")
+            sudo umount -l "$mp" && return 0
+            LAZY_DEV=""
+        fi
+        BUSY_BY=$others
+    fi
+    return 1
+}
+dev_free() {   # true once nothing holds the block device (no file system on it any more)
+    sudo -n python3 -c 'import os,sys; os.close(os.open(sys.argv[1], os.O_RDONLY | os.O_EXCL))' "$1" 2>/dev/null
+}
+# Run "$@" in the background once $LAZY_DEV is free (max 10 minutes)
+after_release() {
+    local dev=$LAZY_DEV
+    ( trap '' HUP
+      for _ in $(seq 1 1200); do dev_free "$dev" && break; sleep 0.5; done
+      "$@"
+    ) </dev/null >>"$STATE/background.log" 2>&1 &
+    disown 2>/dev/null
+}
 
 # Escape a value for qemu's --image-opts (commas are doubled)
 optesc() { printf '%s' "${1//,/,,}"; }
@@ -516,14 +737,19 @@ load_state() {
 
 # Release everything recorded in the loaded state. Returns 1 if still in use.
 release() {
+    LAZY_DEV=""; BUSY_BY=""
     if [[ -n "$MP" ]] && mountpoint -q "$MP"; then
-        if ! sudo umount "$MP"; then
-            echo "The image is still in use. Close the game (and any shell/mc panel inside $MP) first."
-            command -v fuser >/dev/null && sudo fuser -vm "$MP" 2>&1 | head -n 15
+        if ! try_umount "$MP"; then
+            say "✗ Still in use: $MP${BUSY_BY:+ (by $BUSY_BY)}
+Close the game (and any shell/mc panel inside it) first."
             return 1
         fi
     fi
     [[ -n "$MP" ]] && sudo rmdir "$MP" 2>/dev/null
+    if [[ -n "$LAZY_DEV" ]]; then after_release detach_devices; return 0; fi
+    detach_devices
+}
+detach_devices() {
     [[ -n "$LOOP" ]] && sudo losetup -d "$LOOP" 2>/dev/null
     if [[ -n "$NBD" && "$(cat "/sys/block/${NBD##*/}/size" 2>/dev/null)" != "0" ]]; then
         sudo qemu-nbd -d "$NBD" >/dev/null 2>&1
@@ -535,9 +761,15 @@ release() {
 
 unmount_state() {   # state file
     load_state "$1"
+    local st=$1 home
     if release; then
-        rm -f -- "$1"
-        echo "Unmounted: $FILE"
+        rm -f -- "$st"
+        say "✓ Unmounted: $(basename -- "$FILE")"
+        # mc's panel was inside: send it back to the image's folder
+        if inside "$MP"; then
+            home=$(dirname -- "$FILE"); [[ -d "$home" ]] || home=$(dirname -- "$MP")
+            mc_cd "$home"
+        fi
         return 0
     fi
     return 1
@@ -567,7 +799,14 @@ under_bases() {   # path base... -> true if path is inside one of the bases
 unmount_all() {
     local rc=0 n=0 st mp src bases=("$@")
     (( ${#bases[@]} )) || bases=("$BASE" "$ISO_BASE")
-    sudo -v || die "sudo is needed to unmount."
+    # anything mounted there at all? (no password needed if not)
+    if ! findmnt -rn -o TARGET | while IFS= read -r mp; do
+            under_bases "$(printf '%b' "$mp")" "${bases[@]}" && exit 0; done; then
+        say "Nothing is mounted under ${bases[*]}."
+        return 0
+    fi
+    ensure_sudo "sudo is needed to unmount."
+    status "Unmounting..."
     # 1. Images vhdx-mount knows about (also stops any helper process it started)
     for st in "$STATE"/*.state; do
         [[ -e "$st" ]] || continue
@@ -588,16 +827,17 @@ unmount_all() {
         n=$(( n + 1 ))
         src=$(findmnt -rno SOURCE --mountpoint "$mp" | head -n1)
         src=$(printf '%b' "$src")
-        if sudo umount "$mp"; then
+        if try_umount "$mp"; then
             sudo rmdir "$mp" 2>/dev/null
-            detach_source "$src"
-            echo "Unmounted: $mp"
+            if [[ -n "$LAZY_DEV" ]]; then after_release detach_source "$src"; else detach_source "$src"; fi
+            say "✓ Unmounted: $mp"
+            inside "$mp" && mc_cd "$(dirname -- "$mp")"
         else
-            echo "Still in use: $mp - close the game and move mc panels out of it."
+            say "✗ Still in use: $mp${BUSY_BY:+ (by $BUSY_BY)}"
             rc=1
         fi
     done < <(findmnt -rn -o TARGET | sort -r)
-    (( n )) || echo "Nothing is mounted under ${bases[*]}."
+    (( n )) || say "Nothing is mounted under ${bases[*]}."
     return $rc
 }
 
@@ -622,7 +862,7 @@ resolve_file() {
 }
 
 # Identity of a file (device:inode), so the same image is recognised under any path
-file_id() { stat -L -c '%d:%i' -- "$1" 2>/dev/null || sudo stat -L -c '%d:%i' -- "$1" 2>/dev/null; }
+file_id() { stat -L -c '%d:%i' -- "$1" 2>/dev/null || sudo -n stat -L -c '%d:%i' -- "$1" 2>/dev/null; }
 
 new_state_path() {   # unique per image file
     local name; name=$(basename -- "$1"); name=${name%.*}
@@ -676,23 +916,29 @@ mount_image() {
         *.vhdx) fmt=vhdx ;;
         *.vhd)  fmt=vpc ;;
         *.iso)  fmt=raw; kind=iso; mbase=$ISO_BASE
-                if [[ "$mode" == rw ]]; then echo "ISO images are always mounted read-only."; mode=ro; fi ;;
+                mode=ro ;;      # ISOs are always read-only
         *)      die "Not a .vhdx, .vhd or .iso file: $FILE" ;;
     esac
     name=$(basename -- "$FILE"); name=${name%.*}
+    UI_TITLE=" Mount image "; UI_HEAD=("$(basename -- "$FILE")")
 
     # Already mounted by vhdx-mount? Offer to unmount (so Enter in mc toggles).
     if st=$(find_state "$FILE"); then
         local want="$FILE"
         load_state "$st"
         if [[ -n "$MP" ]] && mountpoint -q "$MP"; then
-            echo "Already mounted at: $MP ($([[ $MODE == ro ]] && echo read-only || echo read-write))"
+            UI_TITLE=" Unmount "
+            say "Mounted at $MP ($([[ $MODE == ro ]] && echo read-only || echo read-write))."
             if [[ "$mode" != "$MODE" ]]; then
-                echo "To mount it $([[ $mode == ro ]] && echo read-only || echo read-write) instead, unmount it first."
+                say "To mount it $([[ $mode == ro ]] && echo read-only || echo read-write), unmount it first."
             fi
-            if [[ -t 0 ]]; then
-                read -rn1 -p "Unmount it now? [y/N] " reply; echo
-                if [[ "$reply" == [yY] ]]; then unmount_state "$st"; fi
+            if confirm "Unmount it?"; then
+                MSGS=()
+                ensure_sudo "sudo is needed to unmount."
+                status "Unmounting..."
+                unmount_state "$st"
+            else
+                exit 0
             fi
             pause; exit 0
         fi
@@ -702,7 +948,14 @@ mount_image() {
     fi
 
     need qemu-nbd qemu-img
-    sudo -v || die "sudo is needed to attach and mount the image."
+    # Mount folder: /mnt/vhdx/<name>, or "<name> (2)" etc. if a different image uses that name
+    MP="$mbase/$name"; i=2
+    while mountpoint -q "$MP" 2>/dev/null || { [[ -d "$MP" ]] && [[ -n "$(ls -A -- "$MP" 2>/dev/null)" ]]; }; do
+        MP="$mbase/$name ($i)"; i=$(( i + 1 ))
+    done
+    UI_HEAD+=("→ $MP  ($([[ $mode == ro ]] && echo read-only || echo read-write))")
+    ensure_sudo "sudo is needed to attach and mount the image."
+    cd / 2>/dev/null
 
     # Open somewhere else (mounted by hand, an older version, lost records)?
     # Never attach the same image twice: two writers would corrupt it.
@@ -712,11 +965,6 @@ mount_image() {
        It won't be attached a second time. Unmount it first (F2 -> U, or: vhdx-mount -u --all)."
     fi
 
-    # Mount folder: /mnt/vhdx/<name>, or "<name> (2)" etc. if a different image uses that name
-    MP="$mbase/$name"; i=2
-    while mountpoint -q "$MP" 2>/dev/null || { [[ -d "$MP" ]] && [[ -n "$(ls -A -- "$MP" 2>/dev/null)" ]]; }; do
-        MP="$mbase/$name ($i)"; i=$(( i + 1 ))
-    done
     st=$(new_state_path "$FILE")
     NBD=""; LOOP=""; SERVER_PID=""; SOCK=""; MODE=$mode
     local ro_flag=(); [[ "$mode" == ro ]] && ro_flag=(--read-only)
@@ -737,7 +985,7 @@ mount_image() {
     [[ -n "$NBD" ]] || die "No free /dev/nbd device."
     save_state "$st"     # so a failed attempt can be cleaned up later
 
-    echo "Attaching $(basename -- "$FILE") ..."
+    status "Attaching..."
     if sudo test -r "$FILE"; then
         sudo qemu-nbd --connect="$NBD" "${ro_flag[@]}" --image-opts "$img_opts" \
             || { release; rm -f -- "$st"; die "qemu-nbd could not open the image."; }
@@ -783,6 +1031,7 @@ mount_image() {
         fi
     fi
 
+    status "Mounting..."
     sudo mkdir -p "$MP"
     mopts="$mode,uid=$(id -u),gid=$(id -g)"
     fstype=""
@@ -808,10 +1057,15 @@ mount_image() {
     fi
     save_state "$st"
 
-    echo
-    echo "Mounted: $FILE"
-    echo "     at: $MP   ($([[ $mode == ro ]] && echo read-only || echo read-write), $fstype)"
-    echo "Press Enter on the image again, or F2 -> D, to unmount."
+    if (( UI )); then
+        say "✓ Mounted ($fstype)"
+    else
+        echo
+        echo "Mounted: $FILE"
+        echo "     at: $MP   ($([[ $mode == ro ]] && echo read-only || echo read-write), $fstype)"
+        echo "Press Enter on the image again, or F2 -> D, to unmount."
+    fi
+    mc_cd "$MP"          # started from the F2 menu: the panel opens the folder
     pause
 }
 
@@ -824,16 +1078,19 @@ case "${1:-}" in
         list_mounts; exit 0 ;;
     -u|--unmount)
         [[ -n "${2:-}" ]] || die "Usage: vhdx-mount -u FILE | FOLDER | --all"
+        UI_TITLE=" Unmount "; ui_start
         target="$2"
         [[ -e "$target" ]] || target=$(printf '%s' "$target" | sed 's/\\//g')
         # /mnt/vhdx itself means "everything"
         if [[ "$target" == "--all" ]]; then
+            UI_HEAD=("Everything in $BASE and $ISO_BASE")
             unmount_all; rc=$?
             pause; exit $rc
         fi
         if [[ -d "$target" ]]; then
             d=$(realpath -e -- "$target")
             if [[ "$d" == "$BASE" || "$d" == "$ISO_BASE" ]]; then
+                UI_HEAD=("Everything in $d")
                 unmount_all "$d"; rc=$?
                 pause; exit $rc
             fi
@@ -850,18 +1107,25 @@ case "${1:-}" in
             done
             [[ -n "$found" ]] || die "Not a mounted disk image: $d
        Put the cursor on the image file, or on its folder under $BASE or $ISO_BASE."
+            UI_HEAD=("$MP")
+            ensure_sudo "sudo is needed to unmount."
+            status "Unmounting..."
             unmount_state "$found"; rc=$?
             pause; exit $rc
         fi
         f=$(resolve_file "$target") || exit 1
         st=$(find_state "$f") || die "Not mounted by vhdx-mount: $f
        (F2 -> U unmounts everything under $BASE and $ISO_BASE.)"
+        UI_HEAD=("$(basename -- "$f")")
+        ensure_sudo "sudo is needed to unmount."
+        status "Unmounting..."
         unmount_state "$st"; rc=$?
         pause; exit $rc ;;
     --rw)
         MODE_ARG=rw; shift ;;
 esac
 [[ -n "${1:-}" ]] || die "No file given."
+ui_start
 mount_image "$MODE_ARG" "$1"
 VHDX_MOUNT_END
 chmod +x "$HOME/bin/vhdx-mount"
@@ -1027,6 +1291,83 @@ echo "Done: $copied item(s) added to $dest$( (( failed )) && echo ", $failed fai
 pause
 MC_DROP_END
 chmod +x "$HOME/bin/mc-drop"
+
+# ---------- mc-zip helper (F2 -> Z: zip selection into the other panel's folder) ----------
+cat > "$HOME/bin/mc-zip" << 'MC_ZIP_END'
+#!/bin/bash
+# mc-zip - zip the selected files/folders into the other mc panel's folder.
+#   mc-zip TARGET_DIR ITEM...   (run from the folder the items are in)
+# One item: <item>.zip, several: <current folder>.zip. The name can be edited
+# before it starts; an existing zip is never overwritten without asking.
+set -u
+pause() { [[ -t 0 ]] && { read -rsn1 -p "Press any key to return..." || true; echo; }; }
+die()   { echo "ERROR: $*" >&2; pause; exit 1; }
+
+target=${1:-}; shift || true
+# mc may pass backslash-escaped names; fall back to the unescaped form
+unesc() { [[ -e "$1" ]] && printf '%s' "$1" || printf '%s' "$1" | sed 's/\\\(.\)/\1/g'; }
+[[ -n "$target" ]] || die "Usage: mc-zip TARGET_DIR ITEM..."
+target=$(unesc "$target")
+[[ -d "$target" ]] || die "The other panel isn't a normal folder: $target
+       (Inside an archive or on a remote connection? Open a local folder there.)"
+[[ -w "$target" ]] || die "No permission to write to: $target"
+
+items=()
+for a in "$@"; do
+    a=$(unesc "$a"); a=${a%/}
+    [[ "$a" == ".." || "$a" == "." || -z "$a" ]] && continue
+    [[ -e "$a" ]] || die "Not found: $a"
+    items+=("$a")
+done
+(( ${#items[@]} )) || die "Nothing selected. Put the cursor on a file or folder, or select several with Insert."
+
+if (( ${#items[@]} == 1 )); then
+    base=$(basename -- "${items[0]}")
+    [[ -f "${items[0]}" && "$base" == ?*.* ]] && base=${base%.*}   # game.iso -> game.zip
+else
+    base=$(basename -- "$PWD")
+fi
+name="$base.zip"
+
+if (( ${#items[@]} == 1 )); then what="${items[0]}"; else what="${#items[@]} items"; fi
+echo "Zip:  $what"
+echo "Into: $target"
+if [[ -t 0 ]]; then
+    read -e -r -i "$name" -p "Name: " name || exit 0
+    [[ -n "$name" ]] || exit 0
+    [[ "$name" == *.zip ]] || name+=".zip"
+fi
+out="$target/$name"
+if [[ -e "$out" ]]; then
+    reply=n
+    [[ -t 0 ]] && read -rn1 -p "$name already exists. Overwrite? [y/N] " reply && echo
+    [[ "$reply" == [yY] ]] || { echo "Cancelled."; pause; exit 0; }
+    rm -f -- "$out"
+fi
+# don't pack the new zip into itself (both panels on the same folder)
+case "$(realpath -m -- "$out")" in
+    "$(realpath -m -- "$PWD")"/*) for i in "${!items[@]}"; do
+        [[ "$(realpath -m -- "${items[$i]}")" == "$(realpath -m -- "$out")" ]] && unset 'items[i]'; done ;;
+esac
+
+echo
+if command -v 7z >/dev/null; then
+    7z a -tzip -mx=5 -bsp1 -bso0 -- "$out" "${items[@]}"; rc=$?
+elif command -v zip >/dev/null; then
+    zip -r -y "$out" "${items[@]}"; rc=$?
+else
+    die "Neither 7z nor zip is installed: sudo pacman -S 7zip zip"
+fi
+echo
+if (( rc == 0 )); then
+    echo "Done: $out ($(du -h -- "$out" | cut -f1))"
+else
+    echo "zip failed (code $rc)."; rm -f -- "$out"
+fi
+pause
+exit $rc
+MC_ZIP_END
+chmod +x "$HOME/bin/mc-zip"
 
 # ---------- vhdx_from_folder.sh (pack a folder into a VHDX) ----------
 echo "[3/8] Installing vhdx_from_folder.sh"
@@ -1806,8 +2147,11 @@ add_menu() {   # <marker> <hotkey + title> <command>
     grep -qF -- "$1" "$MC_MENU" && return
     printf '\n%s\n\t%s\n' "$2" "$3" >> "$MC_MENU"
 }
+add_menu 'vhdx-mount %f' \
+    'O       Open disk image or ISO (mount read-only and go into it)' '~/bin/vhdx-mount %f'
 add_menu 'vhdx-mount --rw' \
-    'M       Mount disk image read-write (.vhdx/.vhd)' '~/bin/vhdx-mount --rw %f'
+    'M       Mount disk image read-write and go into it (.vhdx/.vhd)' '~/bin/vhdx-mount --rw %f'
+sed -i 's/^M       Mount disk image read-write (\.vhdx\/\.vhd)$/M       Mount disk image read-write and go into it (.vhdx\/.vhd)/' "$MC_MENU"
 add_menu 'vhdx-mount -u %f' \
     'D       Unmount this disk image or ISO' '~/bin/vhdx-mount -u %f'
 add_menu 'vhdx-mount -u --all' \
@@ -1839,6 +2183,9 @@ if ! grep -qF 'mc-extract' "$MC_MENU"; then
 fi
 # Older X entries listed fewer archive types: replace that condition line
 sed -i 's#^+ f \*\.rar | f \*\.RAR | f \*\.zip .* f \*\.TAR\*$#'"$(printf '%s' '+ f *.rar | f *.RAR | f *.zip | f *.ZIP | f *.7z | f *.7Z | f *.001 | f *.tar | f *.tar.* | f *.tgz | f *.tbz2 | f *.txz | f *.tzst | f *.tlz | f *.taz | f *.TAR* | f *.cab | f *.CAB | f *.arj | f *.ARJ | f *.lzh | f *.LZH | f *.lha | f *.cpio | f *.wim | f *.xar | f *.dmg | f *.msi | f *.MSI | f *.chm | f *.rpm | f *.zipx | f *.jar | f *.war | f *.apk | f *.xpi | f *.ipa | f *.nupkg | f *.whl | f *.gz | f *.bz2 | f *.xz | f *.zst | f *.lz4 | f *.lzma | f *.lz | f *.lzo | f *.Z' | sed 's/[#&*]/\\&/g')"'#' "$MC_MENU"
+# Zip the selected files/folders (or the one under the cursor) into the other panel's folder
+add_menu 'mc-zip' \
+    "Z       Zip selected (or this) into the other panel's folder" '~/bin/mc-zip %D %s'
 # Drop files from other apps (file manager, browser) into mc's current folder
 add_menu 'mc-drop' \
     'I       Drop files here from other apps (dragon-drop)' '~/bin/mc-drop %d'
@@ -1903,6 +2250,7 @@ echo "---- Check ----"
 [ -x "$HOME/bin/vhdx-mount" ] && echo "OK vhdx-mount" || echo "MISSING vhdx-mount"
 [ -x "$HOME/bin/mc-extract" ] && echo "OK mc-extract" || echo "MISSING mc-extract"
 [ -x "$HOME/bin/mc-drop" ] && echo "OK mc-drop" || echo "MISSING mc-drop"
+[ -x "$HOME/bin/mc-zip" ] && echo "OK mc-zip" || echo "MISSING mc-zip"
 [ -x "$HOME/bin/vhdx_from_folder.sh" ] && echo "OK vhdx_from_folder.sh" || echo "MISSING vhdx_from_folder.sh"
 grep -q '^\[vhdx\]' "$MC_EXT" && echo "OK mc.ext.ini [vhdx]" || echo "MISSING [vhdx]"
 command -v qemu-nbd >/dev/null && echo "OK qemu-nbd" || echo "MISSING qemu-nbd"
